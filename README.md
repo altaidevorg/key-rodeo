@@ -88,7 +88,21 @@ To verify a TLS migration, use `./key-rodeo verify --help` with a specific autho
 
 ## Use the agent skill
 
-Key Rodeo ships an Agent Skills directory at [`.agents/skills/key-rodeo`](.agents/skills/key-rodeo/). Open the repository in a compatible agent or add the whole directory to that agent's skill location. Ask it to inventory a local project, propose one migration with primary sources and a rollback, and verify the change after approval.
+Open the repository in an Agent Skills-compatible agent, or copy [`.agents/skills/key-rodeo`](.agents/skills/key-rodeo/) into your agent’s skill directory. The skill folder includes the Python scripts and references.
+
+With Node.js 22.20+ and the Skills installer, run this in your project and choose your agent:
+
+```sh
+npx skills add altaidevorg/key-rodeo --skill key-rodeo
+```
+
+Try one of these prompts:
+
+- **First review** “Use Key Rodeo to scan this repo and propose one change. Confirm it applies to the deployed service, show a verification plan and wait for my approval.”
+- **Resume** “Use Key Rodeo to resume the scan in `.pqc-shield/`. Show what is still pending and the next decision.”
+- **Legacy service** “Use Key Rodeo to review this service. It cannot be upgraded this quarter. Describe what evidence and owner an interim control would need.”
+
+From a Key Rodeo clone, use `./key-rodeo report --target /path/to/repo --resume` to read the latest scored round. Add the same `--output-dir` if reports live outside the target.
 
 ## Scope
 

@@ -141,6 +141,42 @@ class PQCShieldTests(unittest.TestCase):
         self.assertIn("Coverage gaps prevent confirming closures", incomplete)
         self.assertNotIn("| tls-rsa-key-transport |", incomplete)
 
+    def test_resume_keeps_scans_read_only_and_prioritizes_non_fixture_candidates(self):
+        self.write("a/tests/fixtures/legacy.py", (self.target / "app.py").read_text())
+        report = self.scan("--engines", "builtin")
+        result = self.invoke("pqc_score.py")
+        candidate = next(line for line in result.stdout.splitlines() if line.startswith("Suggested next finding"))
+        self.assertIn(" | app.py:9 | deployment context unverified", candidate)
+        state = self.report("state.json")
+        files = {path.name: path.read_bytes() for path in self.output.iterdir()}
+
+        brief = self.invoke("pqc_report.py", "--resume").stdout
+        self.assertIn(report["scan_id"], brief)
+        self.assertIn("Candidate to review:", brief)
+        self.assertIn("app.py:9", brief)
+        self.assertIn("requesting patch approval", brief)
+        self.assertTrue(all(target["id"] in brief for target in state["verification_targets"]))
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.iterdir()}, files)
+        self.invoke("pqc_score.py", "--gate", code=2)
+
+        self.scan("--engines", "builtin")
+        stale = self.invoke("pqc_report.py", "--resume", code=1)
+        self.assertIn("Score the current scan", stale.stderr)
+        self.assertNotIn("Candidate to review", stale.stdout)
+
+    def test_resume_labels_test_only_candidates_and_shows_prior_approval_scope(self):
+        self.write("examples/legacy.py", (self.target / "app.py").read_text())
+        for name in ("app.py", "nginx.conf", "sshd_config", "package.json", "Dockerfile"):
+            (self.target / name).unlink()
+        report = self.scan("--engines", "builtin")
+        self.score("--target-score", "100")
+        hit = next(hit for hit in report["findings"] if hit["rule_id"] == "weak-md5")
+        before = self.invoke("pqc_report.py", "--resume").stdout
+        self.assertIn("examples/legacy.py:9 · test/example path", before)
+        self.score("--approve", hit["id"])
+        after = self.invoke("pqc_report.py", "--resume").stdout
+        self.assertIn("exact intended patch still matches the recorded approval", after)
+
     def test_builtin_inventory_with_no_external_executables(self):
         report = self.scan("--engines", "auto", env=dict(os.environ, PATH=str(self.work)))
         self.assertEqual(report["engines_used"], ["builtin-python"])
@@ -350,6 +386,9 @@ class PQCShieldTests(unittest.TestCase):
         self.assertEqual(failed["stop_reason"], "continue")
         self.assertEqual(failed["full_remediation_blockers"]["verification"], [tls_id])
         self.assertTrue(failed["runtime_evidence"]["checks"][change_id]["passed"])
+        brief = self.invoke("pqc_report.py", "--resume").stdout
+        self.assertIn(f"{tls_id} (tls, fail)", brief)
+        self.assertIn("Review the failed check first", brief)
 
         write_receipt([dict(tls, observed_at=stamp(4)), dict(app, observed_at=stamp(5))], 5)
         still_failed = self.score("--append-evidence", str(receipt))

@@ -21,6 +21,8 @@ NON_ASSETS = {"opaque-keystore", "opaque-binary", "legacy-crypto-dependency",
               "ssh-invalid-kex", "ssh-weak-kex", "ssh-effective-config-unverified",
               "pqc-signature-selection", "cnsa-configured-cipher", "cnsa-symmetric-hash"}
 SCAN_GAPS = ("unreadable", "oversized", "nonregular", "symlink_files", "symlink_dirs")
+TEST_OR_EXAMPLE_DIRS = {"__tests__", "test", "tests", "fixture", "fixtures",
+                        "example", "examples", "sample", "samples", "docs"}
 
 
 def property_item(name, value):
@@ -321,6 +323,23 @@ def runtime_evidence(args, report, state, targets):
     return merge_evidence(previous, normalized, by_id) if args.append_evidence else normalized
 
 
+def finding_context(hit):
+    path = Path(hit["file"].casefold())
+    parts, name = path.parts, path.name
+    if (TEST_OR_EXAMPLE_DIRS.intersection(parts[:-1]) or name.startswith("test_")
+            or any(marker in name for marker in (".test.", ".spec."))
+            or Path(name).stem.endswith(("_test", "_spec"))):
+        return "test/example path"
+    return "deployment context unverified"
+
+
+def next_candidate(records):
+    candidates = (hit for hit in records.values() if hit["status"] in {"open", "approved"}
+                  and not hit.get("identity_ambiguous") and hit.get("scan_evidence") != "absent")
+    return min(candidates, key=lambda hit: (finding_context(hit) == "test/example path", hit["severity"],
+                                           hit["file"], hit["line"], hit["id"]), default=None)
+
+
 def show_summary(state, records, report, output):
     latest = state["score_history"][-1]
     breakdown = state["score_breakdown"]
@@ -348,11 +367,11 @@ def show_summary(state, records, report, output):
                          hit["status"]) for hit in ordered[:12]]))
     if len(ordered) > 12:
         print(f"{len(ordered) - 12} additional pending findings in state.json.")
-    candidate = next((hit for hit in ordered if hit["status"] in {"open", "approved"}
-                      and not hit.get("identity_ambiguous")), None)
+    candidate = next_candidate(records)
     if candidate:
         print(f"Suggested next finding: {candidate['id']} | {candidate['rule_id']} "
-              f"| {render_cell(candidate['file'])}:{candidate['line']} (review before proposing a change)")
+              f"| {render_cell(candidate['file'])}:{candidate['line']} "
+              f"| {finding_context(candidate)} (review before proposing a change)")
 
 
 def score(args):
