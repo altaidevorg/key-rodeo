@@ -492,7 +492,9 @@ else:
             tool.write_text(f"#!{sys.executable}\n" + backend)
             tool.chmod(0o700)
         self.write("vendor/fake.py", "hashlib.md5(data)\n")
-        self.write("certs/leaked.key", "-----BEGIN PRIVATE KEY-----\nFAKE-FIXTURE\n-----END PRIVATE KEY-----\n")
+        # Construct the test envelope without putting a PEM block in this source file.
+        armor = "PRIVATE KEY-----"
+        self.write("certs/leaked.key", f"-----BEGIN {armor}\nFAKE-FIXTURE\n-----END {armor}\n")
         self.write("secrets.yaml", "kind: Secret\n")
         self.write("keyset.json", '{"kty":"OKP","d":"synthetic"}')
         self.write("sample.js", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfixture\n")

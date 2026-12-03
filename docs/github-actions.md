@@ -1,6 +1,6 @@
 # Run Key Rodeo in GitHub Actions
 
-The composite action scans a checkout and writes a Markdown comparison to the job summary. With a reviewed baseline, the gate fails on new P0 or P1 findings. The baseline also supplies the before column in the comparison. The job keeps its gate result even when it exports reports.
+The composite action scans a checkout and writes a Markdown comparison to the job summary. With a reviewed baseline, the gate fails on new P0 or P1 findings. Findings with ambiguous identities still require review. The baseline also supplies the before column in the comparison. The job keeps its gate result even when it exports reports.
 
 The runner needs Bash and Python 3.10 or newer. Replace `KEY_RODEO_COMMIT_SHA` with the SHA of a reviewed Key Rodeo commit.
 
