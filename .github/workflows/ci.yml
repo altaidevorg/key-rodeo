@@ -73,8 +73,7 @@ jobs:
           test -s "$SARIF"
           test -s "$CBOM"
           test -s "$POAM"
-          rg -F 'Reviewed baseline' "$COMPARISON"
-          python3 - "$SARIF" <<'PYTHON'
+          python3 - "$SARIF" "$COMPARISON" <<'PYTHON'
           import json
           from pathlib import Path
           import sys
@@ -83,4 +82,5 @@ jobs:
           locations = {location["physicalLocation"]["artifactLocation"]["uri"]
                        for result in sarif["runs"][0]["results"] for location in result["locations"]}
           assert "new-crypto.py" in locations
+          assert "Reviewed baseline" in Path(sys.argv[2]).read_text()
           PYTHON
