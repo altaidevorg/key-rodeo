@@ -1,0 +1,38 @@
+name: TLS runtime pilot
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build isolated Nginx and OpenSSL pilot
+        run: docker build --tag key-rodeo-tls-pilot examples/tls-pilot
+      - name: Run the TLS migration and its negative control
+        run: |
+          reports="$RUNNER_TEMP/key-rodeo-tls"
+          mkdir -p "$reports"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/key-rodeo,readonly" \
+            --mount "type=bind,src=$reports,dst=/reports" \
+            key-rodeo-tls-pilot --save-to /reports
+          cat "$reports/comparison.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: tls-pilot-reports
+          path: |
+            ${{ runner.temp }}/key-rodeo-tls/cbom.json
+            ${{ runner.temp }}/key-rodeo-tls/state.json
+            ${{ runner.temp }}/key-rodeo-tls/receipt.json
+            ${{ runner.temp }}/key-rodeo-tls/comparison.md
+          if-no-files-found: error

@@ -275,8 +275,11 @@ def runtime_evidence(args, report, state, targets):
             accepted = group.casefold() if target["kind"] == "tls" else group
             passed = passed and accepted in expected and check.get("effective_config") is True \
                 and check.get("peer_authentication") is True
-        verified[identity] = {"passed": passed, "build": build, "reference": reference,
-                              "group": group}
+        pending = check.get("result") == "pending" and target["kind"] == "tls" and not target["groups"]
+        result = "pass" if passed else "pending" if pending else "fail"
+        verified[identity] = {"passed": passed, "result": result, "build": build, "reference": reference,
+                              "group": group, "effective_config": check.get("effective_config") is True,
+                              "peer_authentication": check.get("peer_authentication") is True}
     return {"scan_id": report["scan_id"], "observed_at": evidence["observed_at"],
             "environment": evidence["environment"], "checks": verified}
 
@@ -308,6 +311,11 @@ def show_summary(state, records, report, output):
                          hit["status"]) for hit in ordered[:12]]))
     if len(ordered) > 12:
         print(f"{len(ordered) - 12} additional pending findings in state.json.")
+    candidate = next((hit for hit in ordered if hit["status"] in {"open", "approved"}
+                      and not hit.get("identity_ambiguous")), None)
+    if candidate:
+        print(f"Suggested next finding: {candidate['id']} | {candidate['rule_id']} "
+              f"| {candidate['file']}:{candidate['line']} (review before proposing a change)")
 
 
 def score(args):
@@ -341,12 +349,17 @@ def score(args):
         verified = evidence["checks"] if evidence else {}
         blockers["verification"] = [item["id"] for item in targets if
                                     not verified.get(item["id"], {}).get("passed")]
+        resolved = history[-1].get("resolved_ids", []) if same_scan else sorted(
+            identity for identity, hit in state["records"].items()
+            if hit["status"] != "resolved" and records[identity]["status"] == "resolved"
+        )
         if same_scan:
             history.pop()
         state["iteration"] += int(not same_scan)
         old_score = history[-1]["score"] if history else value
         history.append({"scan_id": report["scan_id"], "timestamp": report["scan_timestamp"],
-                        "score": value, "delta": value - old_score})
+                        "score": value, "delta": value - old_score, "resolved_ids": resolved,
+                        "findings_remaining": sum(blockers["findings"].values())})
         state.update(records=records, score_breakdown=breakdown, target_score=target_score,
                      max_iterations=args.max_iterations, full_remediation_blockers=blockers,
                      verification_targets=targets, runtime_evidence=evidence,

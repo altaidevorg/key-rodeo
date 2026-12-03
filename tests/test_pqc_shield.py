@@ -81,6 +81,13 @@ class PQCShieldTests(unittest.TestCase):
             shutil.copy(key, self.target / "certs/demo.key")
         return key, cert
 
+    def test_quoted_pgp_marker_is_not_a_private_key(self):
+        self.write("marker.py", 'marker = b"-----BEGIN PGP PRIVATE KEY BLOCK-----"\n')
+        self.write("sample.asc", "comment\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nfixture\n")
+        report = self.scan("--engines", "builtin")
+        pgp = [(hit["file"], hit["line"]) for hit in report["findings"] if hit["rule_id"] == "private-key"]
+        self.assertEqual(pgp, [("sample.asc", 2)])
+
     def test_builtin_inventory_with_no_external_executables(self):
         report = self.scan("--engines", "auto", env=dict(os.environ, PATH=str(self.work)))
         self.assertEqual(report["engines_used"], ["builtin-python"])

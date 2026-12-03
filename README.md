@@ -28,6 +28,26 @@ cd key-rodeo
 
 The demo changes Nginx and SSH settings in a disposable fixture. The scanner still reports application and dependency findings and lists the runtime checks that remain.
 
+## Run the TLS pilot
+
+With OpenSSL 3.5+ and a compatible Nginx build on `PATH`, run:
+
+```sh
+./key-rodeo tls-pilot --save-to /tmp/key-rodeo-tls-reports
+```
+
+The pilot binds to loopback, generates a temporary CA and leaf certificate, then moves an isolated Nginx service from TLS 1.2 with static RSA to TLS 1.3 with hybrid key exchange. It checks that an incorrect hostname blocks closure before importing a passing handshake. The exported comparison shows resolved findings, the negotiated group and remaining blockers. The pilot covers key exchange and uses classical certificate signatures.
+
+With Docker, use the same environment as the CI pilot:
+
+```sh
+docker build -t key-rodeo-tls-pilot examples/tls-pilot
+mkdir -p /tmp/key-rodeo-tls-reports
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD:/key-rodeo:ro" -v /tmp/key-rodeo-tls-reports:/reports \
+  key-rodeo-tls-pilot --save-to /reports
+```
+
 ## How it works
 
 [![Key Rodeo architecture. A local scan produces findings and coverage. Scoring combines the scan record with reviewed runtime evidence to write migration state, a cryptographic inventory and an action plan.](assets/key-rodeo-architecture.png)](assets/key-rodeo-architecture.png)
@@ -62,6 +82,8 @@ Use the same `--output-dir` on both commands to keep results outside the target.
 - Apply the approved change and rescan. Use `score --target-score 100` to require full remediation.
 - Capture actual runtime tests for the affected builds and protocols. Import a reviewed receipt with `score --evidence`. A score of 100 can still have runtime verification pending. [Evidence format and workflow](.agents/skills/key-rodeo/references/runtime-evidence.md).
 - Add `score --gate` to fail CI on open P0/P1 findings. A trusted `--baseline` lets an existing project gate new findings while it works through known ones. [CI example](.agents/skills/key-rodeo/references/remediation-playbooks.md#local-ci-gate).
+
+To verify a TLS migration, use `./key-rodeo verify --help` with a specific authorized endpoint and `./key-rodeo report --help` to export the before/after comparison. The [reusable PQC gate](.github/actions/pqc-gate/action.yml) runs the built-in inventory and can gate new findings against a reviewed same-profile baseline. Use read-only workflow permissions, pin the action to a trusted commit, and keep the baseline outside untrusted changes.
 
 ## Use the agent skill
 
