@@ -84,7 +84,7 @@ Use the same `--output-dir` on both commands to keep results outside the target.
 - Capture actual runtime tests for the affected builds and protocols. Import a complete reviewed receipt with `score --evidence`, or combine separate checks with `score --append-evidence`. A score of 100 can still have runtime verification pending. [Evidence format and workflow](.agents/skills/key-rodeo/references/runtime-evidence.md).
 - Add `score --gate` to fail CI on open P0/P1 findings. A trusted `--baseline` lets an existing project gate new findings while it works through known ones. [CI example](.agents/skills/key-rodeo/references/remediation-playbooks.md#local-ci-gate).
 
-To verify a TLS migration, use `./key-rodeo verify --help` with a specific authorized endpoint and `./key-rodeo report --help` to export the before/after comparison. The [GitHub Actions guide](docs/github-actions.md) covers reviewed baseline comparisons, downloadable reports and optional Code Scanning integration.
+Use `./key-rodeo verify --help` to collect [TLS, SSH or application test evidence](.agents/skills/key-rodeo/references/runtime-evidence.md) and `./key-rodeo report --help` to export the before/after comparison. The [GitHub Actions guide](docs/github-actions.md) covers reviewed baseline comparisons, downloadable reports and optional Code Scanning integration.
 
 ## Use the agent skill
 

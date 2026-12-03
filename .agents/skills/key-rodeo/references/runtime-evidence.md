@@ -19,7 +19,24 @@ python3 scripts/pqc_report.py --target TARGET --output-dir OUTPUT --markdown-out
 
 A TLS check exits 0 when it passes, 2 when a check fails, and 3 when the peer and group were observed but the scan has no expected group to compare against. Each outcome is written to `receipt.json`. A pending observation remains a verification blocker until the expected group can be established and verified. If the config check failed, use `--effective-config-failed` to record that outcome without opening a connection. Review and import failures before rolling back an approved change. Rerunning the verifier replaces the check for its target and preserves the other checks on the same scan and environment. The receipt contains the observed group and check results, without the raw handshake or certificate output. The localhost pilot covers TLS key exchange while its disposable certificates use classical signatures.
 
-For checks performed separately, prepare a JSON receipt outside the scanned directory. Use the exact current target IDs, the negotiated group where a transport check applies, and the UTC time of the actual observation. For a `change` target, include `id`, `result`, `build` and `reference`. Supply all reviewed checks in a complete receipt, or collect focused receipts and append them one at a time.
+For SSH, use `--kind ssh` with OpenSSH client and server tools, an authorized TCP address, an explicit trusted `known_hosts` file and the trusted config for that deployment. The client checks the pinned host key or CA and stops at authentication without providing user credentials or running a remote command. The verifier checks that the observed KEX is allowed by `sshd -T` and matches the scanned target. If the config has `Match` rules, supply the deployed connection profile via `--ssh-context`. Keep the exported config, its includes and host trust anchored to the same server build.
+
+```sh
+python3 scripts/pqc_verify.py --kind ssh --target TARGET --output-dir OUTPUT \
+  --connect approved-staging.example:22 --ssh-user migration-test \
+  --known-hosts /approved/known_hosts --sshd-config /approved/sshd_config \
+  --environment staging --build BUILD --reference REVIEWED_RUN
+```
+
+For application, dependency and artifact changes, use `--kind change`. Pass a user-approved test command last. The verifier runs the named executable from a trusted PATH in the target directory without a shell. It records success, failure or timeout and discards the command's raw output. Keep the short build and reference labels free of secrets. Use `--target-id` to select a specific check when more than one target of the same kind is present.
+
+```sh
+python3 scripts/pqc_verify.py --kind change --target TARGET --output-dir OUTPUT \
+  --environment local --build BUILD --reference REVIEWED_RUN --timeout 120 \
+  --test-command python3 -B -m unittest discover -s tests
+```
+
+SSH and application checks exit 0 for a pass and 2 for an observed failure. Add separate checks for the same scan and evidence environment, then import the reviewed receipt. When using a separately reviewed test runner, prepare a receipt outside the scanned directory with the exact current target IDs, the negotiated group for transport checks and the UTC time of the observation. A change check includes `id`, `result`, `build` and `reference`.
 
 ```json
 {
