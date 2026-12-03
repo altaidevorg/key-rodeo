@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Render a compact comparison of the latest two scored scans."""
+"""Compare scored scans or summarize the current loop for a new session."""
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 
 from pqc_common import atomic_write, deduplicate, read_baseline, read_json, reject_symlinks, report_lock, report_paths
-from pqc_score import covered_files, render_table, update_records
+from pqc_score import covered_files, finding_context, next_candidate, render_cell, render_table, update_records
 
 MANAGED_FILES = {".lock", "findings.json", "state.json", "cbom.json", "POAM.md", "receipt.json", "results.sarif"}
 
@@ -93,6 +94,57 @@ def comparison(state, inventory=None, baseline=None):
     return "\n".join(lines) + "\n"
 
 
+def resume_summary(state):
+    latest = state["score_history"][-1]
+    blockers = state["full_remediation_blockers"]
+    resolved = latest.get("resolved_ids")
+    closed = ", ".join(render_cell(identity) for identity in (resolved or [])[:4]) or "—"
+    if resolved and len(resolved) > 4:
+        closed += f" and {len(resolved) - 4} more"
+    pending = set(blockers["verification"])
+    status = {row[0]: row[2] for row in runtime_rows(state)}
+    targets = [item for item in state["verification_targets"] if item["id"] in pending]
+    failed = any(status[item["id"]] == "fail" for item in targets)
+    targets.sort(key=lambda item: status[item["id"]] != "fail")
+    checks = [f"{render_cell(item['id'])} ({render_cell(item['kind'])}, {status[item['id']]})"
+              for item in targets[:4]]
+    pending_text = ", ".join(checks) or "—"
+    if len(pending) > 4:
+        pending_text += f" and {len(pending) - 4} more"
+    candidate = next_candidate(state["records"]) if state["stop_reason"] == "continue" else None
+    suspect = "—"
+    if candidate:
+        suspect = (f"{candidate['id']} · {candidate['severity']} · {candidate['rule_id']} · "
+                   f"{candidate['file']}:{candidate['line']} · {finding_context(candidate)}")
+    if failed:
+        next_step = "Review the failed check first. If the approved patch caused it, revert that patch and check recovery."
+    elif state["stop_reason"] != "continue":
+        next_step = "Review the recorded stop reason and report any remaining work."
+    elif blockers["coverage"]:
+        next_step = "Review the coverage gaps before drawing a closure conclusion."
+    elif candidate and candidate["status"] == "approved":
+        next_step = "Check that the exact intended patch still matches the recorded approval before applying it."
+    elif candidate:
+        next_step = "Check usage, compatibility and a verification plan before requesting patch approval."
+    elif pending:
+        next_step = "Review the current scan's pending runtime targets and collect authorized evidence."
+    else:
+        next_step = "Review the remaining findings and any recorded policy decisions."
+    return "\n".join([
+        "# Key Rodeo · Resume", "",
+        f"- Scope: {render_cell(state['target_dir'])}",
+        f"- Profile: {render_cell(state['profile'])}",
+        f"- Scan: {render_cell(latest['scan_id'])} (latest scored inventory)",
+        f"- Round {state['iteration']} · score {latest['score']}/100 · stop: {render_cell(state['stop_reason'])}",
+        f"- Closed this round: {closed}",
+        f"- Findings remaining: {counts(blockers['findings'])}",
+        f"- Coverage gaps: {counts(blockers['coverage'])}",
+        f"- Pending or failed verification: {pending_text}",
+        f"- Candidate to review: {render_cell(suspect)}",
+        f"- Next: {next_step}",
+    ]) + "\n"
+
+
 def counts(values):
     return ", ".join(f"{key}={value}" for key, value in sorted(values.items())) or "None"
 
@@ -101,9 +153,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--output-dir")
-    parser.add_argument("--baseline", help="Compare with a reviewed state.json from the same scope and profile.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", help="Compare with a reviewed state.json from the same scope and profile.")
+    mode.add_argument("--resume", action="store_true", help="Show the current loop status without changing reports.")
     parser.add_argument("--markdown-out", help="Also write the Markdown comparison to a file.")
     args = parser.parse_args()
+    if args.resume and args.markdown_out:
+        parser.error("--resume prints a read-only summary to stdout")
     try:
         target, output = report_paths(args.target, args.output_dir)
         destination = Path(args.markdown_out).expanduser().absolute() if args.markdown_out else None
@@ -112,15 +168,18 @@ def main():
             destination = destination.resolve()
             if destination.parent == output and destination.name in MANAGED_FILES:
                 raise ValueError("The Markdown report must have its own path.")
-        with report_lock(output):
+        with (nullcontext() if args.resume else report_lock(output)):
             report = read_json(output / "findings.json")
             state = read_json(output / "state.json")
             if (report["target_dir"] != str(target) or state["target_dir"] != str(target)
                     or report["profile"] != state["profile"] or not state["score_history"]
                     or report["scan_id"] != state["score_history"][-1]["scan_id"]):
                 raise ValueError("Score the current scan in this output directory first.")
-            baseline = read_baseline(args.baseline, state["profile"]) if args.baseline else None
-            markdown = comparison(state, report, baseline)
+            if args.resume:
+                markdown = resume_summary(state)
+            else:
+                baseline = read_baseline(args.baseline, state["profile"]) if args.baseline else None
+                markdown = comparison(state, report, baseline)
             if destination:
                 atomic_write(destination, markdown)
         print(markdown, end="")
