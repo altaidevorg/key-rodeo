@@ -1,4 +1,5 @@
 """Unit and command-line acceptance tests using disposable local fixtures."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import shutil
@@ -284,6 +285,95 @@ class PQCShieldTests(unittest.TestCase):
         self.scan("--engines", "builtin")
         self.assertEqual(self.score()["stop_reason"], "continue")
         self.invoke("pqc_score.py", "--evidence", str(evidence), code=1)
+
+    def test_append_evidence_preserves_other_targets_and_rejects_stale_updates(self):
+        for name in ("sshd_config", "app.py", "Dockerfile"):
+            (self.target / name).unlink()
+        self.write("nginx.conf", MODERN_NGINX)
+        self.scan("--engines", "builtin")
+        self.score("--target-score", "100")
+        self.write("package.json", '{"dependencies": {"jose": "^6.2.0"}}\n')
+        report = self.scan("--engines", "builtin")
+        start = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+        def stamp(seconds):
+            return (start + timedelta(seconds=seconds)).isoformat()
+
+        report["scan_timestamp"] = stamp(0)
+        (self.output / "findings.json").write_text(json.dumps(report))
+        updated = self.score()
+        targets = {target["kind"]: target["id"] for target in updated["verification_targets"]}
+        self.assertEqual(set(targets), {"tls", "change"})
+        tls_id = targets["tls"]
+        change_id = targets["change"]
+        tls = {"id": tls_id, "build": "TLS fixture", "reference": "handshake",
+               "result": "pass", "group": "X25519MLKEM768", "peer_authentication": True,
+               "effective_config": True}
+        app = {"id": change_id, "build": "application fixture", "reference": "application tests",
+               "result": "pass", "observed_at": stamp(2)}
+        receipt = self.work / "evidence.json"
+
+        def write_receipt(checks, seconds, environment="synthetic"):
+            receipt.write_text(json.dumps({"scan_id": report["scan_id"], "observed_at": stamp(seconds),
+                                           "environment": environment, "checks": checks}))
+
+        state_path = self.output / "state.json"
+        write_receipt([tls], 4)
+        legacy = self.score("--evidence", str(receipt))
+        legacy["runtime_evidence"]["checks"][tls_id].pop("observed_at")
+        state_path.write_text(json.dumps(legacy))
+
+        write_receipt([app], 3)
+        complete = self.score("--append-evidence", str(receipt))
+        self.assertEqual(complete["stop_reason"], "target-reached")
+        evidence = complete["runtime_evidence"]
+        self.assertEqual(evidence["observed_at"], stamp(4))
+        self.assertEqual(evidence["checks"][tls_id]["observed_at"], stamp(4))
+        self.assertEqual(evidence["checks"][change_id]["observed_at"], stamp(2))
+        self.assertEqual(self.score("--append-evidence", str(receipt)), complete)
+
+        unchanged = state_path.read_bytes()
+        for checks, seconds, environment, message in (
+            ([dict(app, observed_at=stamp(5)), dict(tls, observed_at=stamp(3))], 6,
+             "synthetic", "older than the stored observation"),
+            ([dict(tls, observed_at=stamp(7))], 6, "synthetic", "between the scan and its receipt"),
+            ([tls], 6, "staging", "same environment"),
+        ):
+            with self.subTest(message=message):
+                write_receipt(checks, seconds, environment)
+                failed = self.invoke("pqc_score.py", "--append-evidence", str(receipt), code=1)
+                self.assertIn(message, failed.stderr)
+                self.assertEqual(state_path.read_bytes(), unchanged)
+
+        write_receipt([dict(tls, result="fail")], 4)
+        failed = self.score("--append-evidence", str(receipt))
+        self.assertEqual(failed["stop_reason"], "continue")
+        self.assertEqual(failed["full_remediation_blockers"]["verification"], [tls_id])
+        self.assertTrue(failed["runtime_evidence"]["checks"][change_id]["passed"])
+
+        write_receipt([dict(tls, observed_at=stamp(4)), dict(app, observed_at=stamp(5))], 5)
+        still_failed = self.score("--append-evidence", str(receipt))
+        self.assertEqual(still_failed["runtime_evidence"]["checks"][tls_id],
+                         failed["runtime_evidence"]["checks"][tls_id])
+        self.assertEqual(still_failed["runtime_evidence"]["checks"][change_id]["observed_at"], stamp(5))
+        self.assertEqual(still_failed["full_remediation_blockers"]["verification"], [tls_id])
+
+        write_receipt([tls], 5)
+        recovered = self.score("--append-evidence", str(receipt))
+        self.assertEqual(recovered["stop_reason"], "target-reached")
+        write_receipt([dict(tls, result="fail")], 6)
+        failed_again = self.score("--append-evidence", str(receipt))
+        self.assertEqual(failed_again["full_remediation_blockers"]["verification"], [tls_id])
+        self.assertEqual(failed_again["runtime_evidence"]["checks"][tls_id]["observed_at"], stamp(6))
+        write_receipt([tls], 5)
+        self.invoke("pqc_score.py", "--evidence", str(receipt), "--append-evidence", str(receipt), code=2)
+        replacement = self.score("--evidence", str(receipt))
+        self.assertEqual(set(replacement["runtime_evidence"]["checks"]), {tls_id})
+        self.assertEqual(replacement["full_remediation_blockers"]["verification"], [change_id])
+        self.scan("--engines", "builtin")
+        self.assertIsNone(self.score()["runtime_evidence"])
+        stale = self.invoke("pqc_score.py", "--append-evidence", str(receipt), code=1)
+        self.assertIn("current scan_id", stale.stderr)
 
     def test_full_remediation_reports_unparsed_artifact_and_empty_target(self):
         for name in ("nginx.conf", "sshd_config", "app.py", "Dockerfile", "package.json"):

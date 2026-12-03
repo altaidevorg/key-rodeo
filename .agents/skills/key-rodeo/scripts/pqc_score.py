@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from html import escape
 from pathlib import Path
 
-from pqc_common import (atomic_write, deduplicate, now, read_baseline, read_json, report_lock, report_paths,
+from pqc_common import (atomic_write, deduplicate, evidence_time, now, read_baseline, read_json, report_lock, report_paths,
                         stable_hash, write_json)
 from pqc_sarif import sarif
 
@@ -242,18 +242,46 @@ def verification_targets(report, records):
         yield dict(entry, id=stable_hash(*scope, counts[scope])[:16])
 
 
+def merge_evidence(previous, incoming, target_ids):
+    if not previous or previous["scan_id"] != incoming["scan_id"]:
+        return incoming
+    if previous["environment"] != incoming["environment"]:
+        raise ValueError("Appended evidence must use the same environment as the current scan's evidence.")
+    checks = {
+        identity: dict(check, observed_at=evidence_time(
+            check.get("observed_at", previous["observed_at"])).isoformat())
+        for identity, check in previous["checks"].items() if identity in target_ids
+    }
+    for identity, check in incoming["checks"].items():
+        existing = checks.get(identity)
+        if existing:
+            observed = evidence_time(check["observed_at"])
+            prior = evidence_time(existing["observed_at"])
+            if observed < prior:
+                raise ValueError(f"Evidence for target {identity} is older than the stored observation.")
+            if observed == prior and check != existing:
+                # A tied pass must not erase a failure or block other checks in the receipt.
+                if existing.get("result") == "fail" and check["passed"]:
+                    continue
+                if not (existing["passed"] and check["result"] == "fail"):
+                    raise ValueError(f"Conflicting evidence for target {identity} has the same timestamp.")
+        checks[identity] = check
+    latest = max(previous["observed_at"], incoming["observed_at"], key=evidence_time)
+    return dict(incoming, observed_at=latest, checks=checks)
+
+
 def runtime_evidence(args, report, state, targets):
-    evidence = read_json(Path(args.evidence).expanduser()) if args.evidence else state.get("runtime_evidence")
-    if not evidence or evidence.get("scan_id") != report["scan_id"]:
-        if args.evidence:
-            raise ValueError("Evidence must identify the current scan_id.")
-        return None
-    if not args.evidence:
-        return evidence
+    previous = state.get("runtime_evidence")
+    receipt = args.append_evidence or args.evidence
+    if not receipt:
+        return previous if previous and previous.get("scan_id") == report["scan_id"] else None
+    evidence = read_json(Path(receipt).expanduser())
+    if evidence.get("scan_id") != report["scan_id"]:
+        raise ValueError("Evidence must identify the current scan_id.")
     if not isinstance(evidence.get("checks"), list):
         raise ValueError("Evidence requires a checks list.")
-    observed = datetime.fromisoformat(evidence["observed_at"].replace("Z", "+00:00"))
-    scanned = datetime.fromisoformat(report["scan_timestamp"].replace("Z", "+00:00"))
+    observed = evidence_time(evidence["observed_at"])
+    scanned = evidence_time(report["scan_timestamp"])
     if not scanned <= observed <= datetime.now(timezone.utc):
         raise ValueError("Evidence timestamp must be between the scan and the current time.")
     if evidence["environment"] not in {"local", "synthetic", "staging"}:
@@ -265,6 +293,9 @@ def runtime_evidence(args, report, state, targets):
         if identity not in by_id or identity in verified:
             raise ValueError("Evidence contains an unknown or duplicate verification target.")
         target = by_id[identity]
+        check_time = evidence_time(check.get("observed_at", evidence["observed_at"]))
+        if not scanned <= check_time <= observed:
+            raise ValueError("Check timestamp must be between the scan and its receipt.")
         build, reference = check["build"].strip(), check["reference"].strip()
         if not build or not reference or len(build) > 120 or len(reference) > 240:
             raise ValueError("Evidence requires a short build and test reference.")
@@ -282,10 +313,12 @@ def runtime_evidence(args, report, state, targets):
         pending = check.get("result") == "pending" and target["kind"] == "tls" and not target["groups"]
         result = "pass" if passed else "pending" if pending else "fail"
         verified[identity] = {"passed": passed, "result": result, "build": build, "reference": reference,
+                              "observed_at": check_time.isoformat(),
                               "group": group, "effective_config": check.get("effective_config") is True,
                               "peer_authentication": check.get("peer_authentication") is True}
-    return {"scan_id": report["scan_id"], "observed_at": evidence["observed_at"],
-            "environment": evidence["environment"], "checks": verified}
+    normalized = {"scan_id": report["scan_id"], "observed_at": evidence["observed_at"],
+                  "environment": evidence["environment"], "checks": verified}
+    return merge_evidence(previous, normalized, by_id) if args.append_evidence else normalized
 
 
 def show_summary(state, records, report, output):
@@ -417,7 +450,9 @@ def main():
     parser.add_argument("--gate", action="store_true", help="Exit 2 on an outstanding P0/P1.")
     parser.add_argument("--baseline", help="Reviewed state.json to compare with --gate.")
     parser.add_argument("--sarif", action="store_true", help="Write results.sarif for the current inventory.")
-    parser.add_argument("--evidence", help="Import reviewed runtime evidence for the current scan.")
+    evidence = parser.add_mutually_exclusive_group()
+    evidence.add_argument("--evidence", help="Replace reviewed runtime evidence for the current scan.")
+    evidence.add_argument("--append-evidence", help="Merge a reviewed receipt into the current scan's evidence.")
     args = parser.parse_args()
     if (args.target_score is not None and not 0 <= args.target_score <= 100) or args.max_iterations < 1:
         parser.error("Target score must be 0–100 and max iterations must be at least 1.")

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from pqc_common import now, read_json, report_lock, report_paths, trusted_executable, write_json
+from pqc_common import evidence_time, now, read_json, report_lock, report_paths, trusted_executable, write_json
 
 GROUP = re.compile(r"^Negotiated TLS1\.3 group:\s*([A-Za-z0-9_.-]{1,100})\s*$", re.M)
 DNS_NAME = re.compile(r"(?=.{1,253}\.?$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
@@ -87,7 +87,7 @@ def verify(args):
     result = "fail" if failure else "pending" if pending else "pass"
     check = {"id": selected["id"], "result": result, "group": group,
              "peer_authentication": peer, "effective_config": args.effective_config_verified,
-             "build": args.build, "reference": args.reference}
+             "build": args.build, "reference": args.reference, "observed_at": now(timespec="microseconds")}
     if failure:
         check["failure"] = failure
     elif pending:
@@ -104,9 +104,14 @@ def verify(args):
             if previous["scan_id"] == current["scan_id"]:
                 if previous["environment"] != args.environment:
                     raise ValueError("Use one evidence environment per scan. Move the existing receipt or rescan.")
-                checks = {item["id"]: item for item in previous["checks"]}
+                checks = {item["id"]: dict(item, observed_at=item.get("observed_at", previous["observed_at"]))
+                          for item in previous["checks"]}
+        existing = checks.get(check["id"])
+        if existing and evidence_time(check["observed_at"]) < evidence_time(existing["observed_at"]):
+            raise ValueError("The receipt already contains a newer observation for this target.")
         checks[check["id"]] = check
-        write_json(receipt_file, {"scan_id": current["scan_id"], "observed_at": now(),
+        latest = max((item["observed_at"] for item in checks.values()), key=evidence_time)
+        write_json(receipt_file, {"scan_id": current["scan_id"], "observed_at": latest,
                                   "environment": args.environment, "checks": list(checks.values())})
     note = check.get("failure") or check.get("reason")
     print(f"TLS {result} | target {selected['id']} | group {group or 'unavailable'}"

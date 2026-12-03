@@ -170,7 +170,7 @@ def pilot(work, openssl, nginx, save_to):
 
         print(rodeo("verify", *options, "--server-name", SERVER,
                     "--reference", "Pilot Nginx config test and observed TLS handshake"), end="")
-        rodeo("score", "--evidence", str(reports / "receipt.json"))
+        rodeo("score", "--append-evidence", str(reports / "receipt.json"))
         state = artifact(reports / "state.json")
         checks = list(state["runtime_evidence"]["checks"].values())
         if (len(checks) != 1 or not checks[0]["passed"] or checks[0]["group"].casefold() != HYBRID.casefold()
