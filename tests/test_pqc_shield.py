@@ -1,0 +1,454 @@
+"""Unit and command-line acceptance tests using disposable local fixtures."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / ".agents/skills/key-rodeo/scripts"
+FIXTURE = ROOT / "tests/fixtures/legacy-demo-app"
+OPENSSL = shutil.which("openssl")
+
+MODERN_NGINX = """events {}
+http {
+    server {
+        listen 443 ssl;
+        ssl_protocols TLSv1.3;
+        ssl_ecdh_curve X25519MLKEM768;
+        ssl_certificate certs/demo.crt;
+        ssl_certificate_key certs/demo.key;
+        location / { return 204; }
+    }
+}
+"""
+MODERN_SSH = """Port 2222
+HostKey /etc/ssh/ssh_host_ed25519_key
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+PasswordAuthentication no
+"""
+
+
+class PQCShieldTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.target = self.work / "fixture"
+        shutil.copytree(FIXTURE, self.target)
+        self.output = self.work / "reports"
+
+    def invoke(self, script, *args, output=None, env=None, code=0):
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / script),
+                                 "--target", str(self.target), "--output-dir",
+                                 str(output or self.output), *args],
+                                cwd=ROOT, text=True, capture_output=True, check=False, env=env)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        return result
+
+    def scan(self, *args, output=None, env=None):
+        self.invoke("pqc_scan.py", *args, output=output, env=env)
+        return self.report("findings.json", output=output)
+
+    def score(self, *args, output=None, code=0, log=False):
+        result = self.invoke("pqc_score.py", *args, output=output, code=code)
+        if log:
+            print("\n" + result.stdout.splitlines()[0])
+        return self.report("state.json", output=output)
+
+    def report(self, name, *, output=None):
+        return json.loads(((output or self.output) / name).read_text())
+
+    def write(self, path, text):
+        file = self.target / path
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_text(text)
+
+    def modernize(self):
+        self.write("nginx.conf", MODERN_NGINX)
+        self.write("sshd_config", MODERN_SSH)
+
+    def certificate(self, with_key=False):
+        key = self.work / "demo.key"
+        cert = self.target / "certs/demo.crt"
+        subprocess.run([OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-subj", "/CN=fixture.invalid", "-days", "3", "-keyout", str(key),
+                        "-out", str(cert)], capture_output=True, check=True)
+        if with_key:
+            shutil.copy(key, self.target / "certs/demo.key")
+        return key, cert
+
+    def test_builtin_inventory_with_no_external_executables(self):
+        report = self.scan("--engines", "auto", env=dict(os.environ, PATH=str(self.work)))
+        self.assertEqual(report["engines_used"], ["builtin-python"])
+        self.assertEqual({item["severity"] for item in report["findings"]}, {"P0", "P1", "P2", "P3"})
+        self.assertEqual(report["coverage"]["code"], 1)
+        self.assertEqual(report["coverage"]["dependency"], 2)
+        self.assertTrue(all(item["snippet"] == "[redacted]" for item in report["findings"]))
+
+    @unittest.skipUnless(OPENSSL, "OpenSSL CLI required for certificate fixtures")
+    def test_pem_key_redaction_certificate_metadata_and_cbom_schema(self):
+        key, _ = self.certificate(with_key=True)
+        report = self.scan("--engines", "builtin")
+        self.assertTrue(any(hit["rule_id"] == "private-key" for hit in report["findings"]))
+        cert = next(asset for asset in report["assets"] if asset["asset_type"] == "certificate")
+        self.assertEqual((cert["algorithm"], cert["bits"]), ("RSA", 2048))
+        self.assertEqual(len(cert["public_fingerprint"]), 64)
+        self.assertTrue(cert["expires_at"].endswith("Z"))
+        self.score()
+        cbom = self.report("cbom.json")
+        self.assertEqual((cbom["bomFormat"], cbom["specVersion"]), ("CycloneDX", "1.6"))
+        refs = {component["bom-ref"] for component in cbom["components"]}
+        self.assertEqual(len(refs), len(cbom["components"]))
+        self.assertTrue(all(item["type"] == "cryptographic-asset" for item in cbom["components"]))
+        self.assertIn("certificate", {item["cryptoProperties"]["assetType"] for item in cbom["components"]})
+        self.assertIn("related-crypto-material",
+                      {item["cryptoProperties"]["assetType"] for item in cbom["components"]})
+        for path in self.output.glob("*.json"):
+            content = path.read_text()
+            self.assertNotIn(key.read_text().splitlines()[1], content)
+            self.assertNotIn("BEGIN PRIVATE KEY", content)
+        schema_dir = os.environ.get("PQC_CYCLONEDX_SCHEMA_DIR")
+        if schema_dir:
+            from jsonschema import Draft7Validator, FormatChecker
+            from referencing import Registry, Resource
+            folder = Path(schema_dir)
+            documents = [json.loads(path.read_text()) for path in folder.glob("*.schema.json")]
+            registry = Registry().with_resources((item["$id"], Resource.from_contents(item))
+                                                  for item in documents)
+            schema = json.loads((folder / "bom-1.6.schema.json").read_text())
+            Draft7Validator(schema, registry=registry, format_checker=FormatChecker()).validate(cbom)
+
+    @unittest.skipUnless(OPENSSL, "OpenSSL CLI required for certificate fixtures")
+    def test_password_protected_pkcs12_only_exports_public_inventory(self):
+        key, cert = self.certificate()
+        env = dict(os.environ, FIXTURE_STORE_PASSWORD="local-synthetic-passphrase")
+        store = self.target / "certs/demo.p12"
+        subprocess.run([OPENSSL, "pkcs12", "-export", "-in", str(cert), "-inkey", str(key),
+                        "-out", str(store), "-passout", "env:FIXTURE_STORE_PASSWORD"],
+                       env=env, capture_output=True, check=True)
+        report = self.scan("--engines", "builtin", "--keystore-password-env",
+                           "FIXTURE_STORE_PASSWORD", env=env)
+        matches = [item for item in report["assets"] if item["file"] == "certs/demo.p12"]
+        self.assertEqual([hit["asset_type"] for hit in matches], ["certificate"])
+        self.assertNotIn(env["FIXTURE_STORE_PASSWORD"], json.dumps(report))
+
+    def test_profiles_differ_for_hybrid(self):
+        self.modernize()
+        commercial = self.scan("--engines", "builtin")
+        strict = self.scan("--profile", "cnsa2", "--engines", "builtin", output=self.work / "strict")
+        self.assertIn("pqc-kex-configured", commercial["signals"])
+        self.assertNotIn("pqc-kex-configured", strict["signals"])
+        self.assertNotIn("cnsa-kex-selection", {item["rule_id"] for item in commercial["findings"]})
+        rejected = {item["file"] for item in strict["findings"] if item["rule_id"] == "cnsa-kex-selection"}
+        self.assertEqual(rejected, {"nginx.conf", "sshd_config"})
+
+    def test_strict_cipher_and_short_rsa_are_contextual(self):
+        self.write("app.py", "aes = AESGCM.generate_key(key_size=128)\n"
+                             "key = rsa.generate_private_key(public_exponent=65537, key_size=1024)\n")
+        self.write("nginx.conf", "ssl_protocols TLSv1.3;\nssl_ecdh_curve MLKEM1024;\n"
+                                 "ssl_conf_command Ciphersuites TLS_CHACHA20_POLY1305_SHA256;\n")
+        commercial = self.scan("--engines", "builtin")
+        strict = self.scan("--engines", "builtin", "--profile", "cnsa2", output=self.work / "strict")
+        self.assertEqual([hit["line"] for hit in commercial["findings"] if
+                          hit["rule_id"] == "short-rsa-key"], [2])
+        self.assertNotIn("cnsa-configured-cipher", {hit["rule_id"] for hit in commercial["findings"]})
+        self.assertIn("cnsa-configured-cipher", {hit["rule_id"] for hit in strict["findings"]})
+
+    @unittest.skipUnless(OPENSSL, "OpenSSL CLI required for the two-round certificate fixture")
+    def test_two_round_transport_remediation(self):
+        self.certificate()
+        first = self.scan("--engines", "builtin")
+        start = self.score(log=True)
+        self.modernize()
+        second = self.scan("--engines", "builtin")
+        finish = self.score(log=True)
+        self.assertEqual(finish["iteration"], 2)
+        self.assertEqual(len(finish["score_history"]), 2)
+        self.assertGreater(finish["score_history"][-1]["delta"], 0)
+        self.assertEqual(finish["score_history"][-1]["score"], 56)
+        breakdown = finish["score_breakdown"]
+        self.assertEqual((breakdown["penalty_points"], breakdown["bonus_points"]), (49, 5))
+        self.assertEqual(breakdown["deductions_by_rule"], {
+            "weak-md5": 15, "weak-sha1": 15, "classical-certificate": 5,
+            "classical-jwt-signature": 5, "rsa-key-generation": 5,
+            "legacy-crypto-dependency": 2, "legacy-tls-runtime": 2,
+        })
+        self.assertLess(len(second["findings"]), len(first["findings"]))
+        self.assertTrue(any(hit["rule_id"] == "tls-rsa-key-transport" and hit["status"] == "resolved"
+                            for hit in finish["records"].values()))
+        self.assertEqual(self.score()["score_history"], finish["score_history"])
+        self.assertEqual(start["iteration"], 1)
+
+    def test_score_cap_exposes_remaining_finding(self):
+        for name in ("nginx.conf", "sshd_config", "app.py", "Dockerfile"):
+            (self.target / name).unlink()
+        self.write("sshd_config", "KexAlgorithms mlkem768nistp256-sha256,mlkem1024nistp384-sha384\n")
+        report = self.scan("--engines", "builtin")
+        self.assertIn("pqc-kex-configured", report["signals"])
+        state = self.score("--target-score", "100")
+        self.assertEqual(state["score_history"][-1]["score"], 99)
+        self.assertEqual(state["stop_reason"], "continue")
+        self.assertEqual(state["score_breakdown"]["findings_by_unresolved_status"], {"open": 1})
+        self.assertEqual(state["score_breakdown"]["deductions_by_rule"], {"legacy-crypto-dependency": 2})
+        identifier = next(iter(state["records"]))
+        deferred = self.score("--defer", identifier, "--reason", "Fixture migration pending")
+        self.assertEqual(deferred["target_score"], 100)
+        self.assertEqual(deferred["stop_reason"], "continue")
+        self.assertEqual(deferred["full_remediation_blockers"]["findings"], {"deferred": 1})
+        self.write("package.json", '{"dependencies": {"jose": "^6.2.0"}}\n')
+        report = self.scan("--engines", "builtin")
+        upgraded = self.score()
+        self.assertEqual(upgraded["score_history"][-1]["score"], 100)
+        self.assertEqual(upgraded["stop_reason"], "continue")
+        self.assertEqual(upgraded["score_breakdown"]["findings_by_unresolved_status"], {})
+        self.assertEqual({item["kind"] for item in upgraded["verification_targets"]}, {"ssh", "change"})
+        evidence = self.work / "evidence.json"
+        checks = [{"id": item["id"], "result": "pass", "build": "test fixture",
+                   "reference": "synthetic evidence input for scorer unit test",
+                   "effective_config": True, "peer_authentication": True,
+                   "group": item["groups"][0] if item["groups"] else ""}
+                  for item in upgraded["verification_targets"]]
+        receipt = {"scan_id": report["scan_id"], "observed_at": report["scan_timestamp"],
+                   "environment": "synthetic", "checks": checks}
+        evidence.write_text(json.dumps(dict(receipt, checks=[
+            dict(item, peer_authentication=False) for item in checks])))
+        self.assertEqual(self.score("--evidence", str(evidence))["stop_reason"], "continue")
+        evidence.write_text(json.dumps(receipt))
+        complete = self.score("--evidence", str(evidence))
+        self.assertEqual(complete["stop_reason"], "target-reached")
+        self.assertEqual(complete["full_remediation_blockers"],
+                         {"findings": {}, "coverage": {}, "verification": []})
+        self.scan("--engines", "builtin")
+        self.assertEqual(self.score()["stop_reason"], "continue")
+        self.invoke("pqc_score.py", "--evidence", str(evidence), code=1)
+
+    def test_full_remediation_reports_unparsed_artifact_and_empty_target(self):
+        for name in ("nginx.conf", "sshd_config", "app.py", "Dockerfile", "package.json"):
+            (self.target / name).unlink()
+        self.scan("--engines", "builtin")
+        empty = self.score("--target-score", "100")
+        self.assertEqual(empty["full_remediation_blockers"]["coverage"], {"no_eligible_files": True})
+        self.assertEqual(empty["stop_reason"], "continue")
+        self.write("certs/unparsed.crt", "fixture metadata unavailable")
+        self.write("sshd_config", "KexAlgorithms mlkem768x25519-sha256\n")
+        self.scan("--engines", "builtin")
+        opaque = self.score()
+        self.assertEqual(opaque["score_history"][-1]["score"], 99)
+        self.assertEqual(opaque["full_remediation_blockers"]["coverage"], {"unparsed_artifacts": 1})
+        self.assertEqual(opaque["stop_reason"], "continue")
+
+    def test_decisions_survive_line_shift_and_without_rescan(self):
+        self.scan("--engines", "builtin")
+        state = self.score("--max-iterations", "1")
+        self.assertEqual(state["stop_reason"], "iteration-limit")
+        item = next(item for item in state["records"].values() if item["rule_id"] == "ssh-rsa")
+        identifier = item["id"]
+        self.score("--approve", identifier)
+        self.score("--defer", identifier, "--reason", "Canary scheduled")
+        self.score("--contain", identifier, "--reason", "Backend ACL verified", "--owner", "Platform",
+                   "--due", "2030-01-01")
+        ssh = self.target / "sshd_config"
+        ssh.write_text("# unrelated line\n" + ssh.read_text())
+        self.scan("--engines", "builtin")
+        final = self.score()
+        self.assertEqual(final["iteration"], 2)
+        self.assertEqual(final["records"][identifier]["status"], "contained")
+        self.assertIn("Backend ACL verified", (self.output / "POAM.md").read_text())
+        self.assertEqual(self.score("--reopen", identifier)["records"][identifier]["status"], "open")
+
+    def test_gate_and_baseline(self):
+        self.scan("--engines", "builtin")
+        self.score("--gate", code=2)
+        baseline = self.work / "baseline.json"
+        shutil.copy(self.output / "state.json", baseline)
+        self.score("--gate", "--baseline", str(baseline))
+        self.write("new.py", 'hashlib.md5(b"new fixture")\n')
+        self.scan("--engines", "builtin")
+        self.score("--gate", "--baseline", str(baseline), code=2)
+
+    def test_containment_does_not_transfer_between_findings_or_ambiguous_twins(self):
+        first = "hashlib.md5(first_record)\n"
+        second = "hashlib.md5(second_record)\n"
+        for before, after in ((first + second, second), (first + first, first)):
+            with self.subTest(duplicate=before == first + first):
+                self.write("app.py", before)
+                self.scan("--engines", "builtin")
+                records = self.score()["records"]
+                first_id = next(hit["id"] for hit in records.values() if hit["rule_id"] == "weak-md5"
+                                and hit["line"] == 1 and hit["status"] == "open")
+                self.score("--contain", first_id, "--reason", "Synthetic review", "--owner", "QA",
+                           "--due", "2099-01-01")
+                self.write("app.py", after)
+                self.scan("--engines", "builtin")
+                active = [hit for hit in self.score()["records"].values()
+                          if hit["rule_id"] == "weak-md5" and hit["status"] != "resolved"]
+                self.assertEqual([item["status"] for item in active], ["open"])
+
+    def test_ssh_names_and_first_active_directive(self):
+        self.write("sshd_config", "KexAlgorithms MLKEM1024\n")
+        strict = self.scan("--engines", "builtin", "--profile", "cnsa2", output=self.work / "strict")
+        self.assertIn("ssh-invalid-kex", {hit["rule_id"] for hit in strict["findings"]})
+        self.assertFalse(any(target["kind"] == "ssh" and target["groups"]
+                             for target in strict["verification_targets"]))
+        self.write("sshd_config", "KexAlgorithms curve25519-sha256\n"
+                                 "KexAlgorithms mlkem768x25519-sha256\n")
+        self.write("nginx.conf", "")
+        report = self.scan("--engines", "builtin")
+        self.assertIn("ssh-missing-pqc-kex", {hit["rule_id"] for hit in report["findings"]})
+        self.assertNotIn("pqc-kex-configured", report["signals"])
+        self.write("sshd_config", "KexAlgorithms mlkem768x25519-sha256,diffie-hellman-group1-sha1\n")
+        report = self.scan("--engines", "builtin")
+        self.assertIn("ssh-weak-kex", {hit["rule_id"] for hit in report["findings"]})
+
+    def test_proxy_profiles_and_weak_cipher_context(self):
+        self.write("haproxy.cfg", "global\n    ssl-default-bind-options ssl-min-ver TLSv1.3\n"
+                                 "    ssl-default-bind-curves X25519MLKEM768\n")
+        self.write("envoy.yaml", "common_tls_context:\n  tls_params:\n"
+                                 "    tls_minimum_protocol_version: TLSv1_3\n"
+                                 "    ecdh_curves:\n      - X25519MLKEM768\n")
+        self.write("general.yaml", "minimum: 1\nmax_version: 2\nGroups: unrelated\ncurves: unrelated\n")
+        self.write("crypto.c", "EVP_rc4(); /* ML-DSA-87 */\nEVP_des_ede3_cbc();\n")
+        self.write("data.py", "des.append(item)  # ML-DSA-65\n")
+        report = self.scan("--engines", "builtin")
+        self.assertFalse(any(hit["file"] in {"haproxy.cfg", "envoy.yaml", "general.yaml", "data.py"}
+                             for hit in report["findings"]))
+        self.assertNotIn("signature-transition", report["signals"])
+        self.assertEqual([hit["line"] for hit in report["findings"]
+                          if hit["file"] == "crypto.c" and hit["rule_id"] == "weak-cipher"], [1, 2])
+
+    def test_lost_coverage_keeps_a_prior_risk_unverified(self):
+        self.scan("--engines", "builtin")
+        self.score()
+        self.write("app.py", " " * (2 * 1024 * 1024 + 1))
+        report = self.scan("--engines", "builtin")
+        self.assertEqual(report["coverage"]["oversized"], 1)
+        state = self.score("--gate", code=1)
+        self.assertTrue(any(hit["file"] == "app.py" and hit["status"] == "unverified"
+                            for hit in state["records"].values()))
+
+    def test_report_directory_requires_normal_paths_and_symlink_files_are_coverage_gaps(self):
+        self.scan("--engines", "builtin")
+        self.score()
+        directory = self.work / "reports-alias"
+        directory.symlink_to(self.output, target_is_directory=True)
+        self.invoke("pqc_scan.py", "--engines", "builtin", output=directory / "nested", code=1)
+        app = self.target / "app.py"
+        saved = self.work / "fixture.py"
+        app.rename(saved)
+        app.symlink_to(saved)
+        self.scan("--engines", "builtin")
+        state = self.score("--gate", code=1)
+        self.assertEqual(state["full_remediation_blockers"]["coverage"]["symlink_files"], 1)
+        self.assertTrue(any(hit["file"] == "app.py" and hit["status"] == "unverified"
+                            for hit in state["records"].values()))
+
+    @unittest.skipUnless(OPENSSL, "OpenSSL CLI required for certificate bundle")
+    def test_certificate_bundle_has_separate_findings(self):
+        _, cert = self.certificate()
+        first = cert.read_bytes()
+        _, cert = self.certificate()
+        cert.write_bytes(first + cert.read_bytes())
+        report = self.scan("--engines", "builtin")
+        certs = [hit for hit in report["findings"] if hit["rule_id"] == "classical-certificate"]
+        self.assertEqual(len(certs), 2)
+        self.assertEqual(len({hit["id"] for hit in certs}), 2)
+
+    def test_gate_baseline_accepts_current_reviewed_containment(self):
+        self.scan("--engines", "builtin")
+        state = self.score()
+        risk = next(hit for hit in state["records"].values() if hit["rule_id"] == "weak-md5")
+        self.score("--contain", risk["id"], "--reason", "Fixture scope verified", "--owner", "QA",
+                   "--due", "2099-01-01")
+        baseline = self.work / "baseline.json"
+        shutil.copy(self.output / "state.json", baseline)
+        fresh = self.work / "fresh"
+        self.scan("--engines", "builtin", output=fresh)
+        self.score("--gate", "--baseline", str(baseline), output=fresh)
+
+    def test_ignored_paths_and_negative_configs(self):
+        self.write("vendor/ignored.py", 'hashlib.md5(b"forbidden")')
+        (self.target / "link.py").symlink_to(self.target / "vendor/ignored.py")
+        self.write("nginx.conf", "ssl_protocols TLSv1.3;\nssl_ecdh_curve X25519MLKEM768;\n"
+                                "ssl_ciphers HIGH:!RC4:!3DES:!RSA;\n")
+        self.write("sshd_config", "HostKeyAlgorithms -ssh-rsa\nKexAlgorithms -mlkem768x25519-sha256\n")
+        results = self.scan("--engines", "builtin")["findings"]
+        self.assertTrue(all(hit["file"] not in {"vendor/ignored.py", "link.py"} for hit in results))
+        self.assertTrue(all(hit["rule_id"] not in {"weak-tls-ciphers", "tls-rsa-key-transport", "ssh-rsa"}
+                            for hit in results))
+        self.assertTrue(any(hit["rule_id"] == "ssh-missing-pqc-kex" for hit in results))
+
+    def test_separate_tls_listeners(self):
+        self.write("nginx.conf", """http {
+    ssl_protocols TLSv1.3;
+    server {
+        listen 443 ssl;
+        ssl_ecdh_curve X25519MLKEM768;
+    }
+    server {
+        listen 1443 ssl;
+        ssl_ecdh_curve X25519;
+    }
+}
+""")
+        results = self.scan("--engines", "builtin")["findings"]
+        self.assertEqual([hit["line"] for hit in results if hit["rule_id"] == "tls-missing-1.3-hybrid"],
+                         [8])
+
+    def test_adapter_orchestration_normalizes_only_eligible_sarif_locations(self):
+        bin_dir = self.work / "bin"
+        bin_dir.mkdir()
+        config = self.work / "rules.yml"
+        config.write_text("rules: []\n")
+        backend = """import json, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+where = next(pathlib.Path(s) for s in sys.argv[1:] if s.endswith('/input'))
+assert not (where / 'vendor' / 'fake.py').exists()
+assert not (where / 'certs' / 'leaked.key').exists()
+assert not (where / 'secrets.yaml').exists()
+assert not (where / 'keyset.json').exists()
+assert not (where / 'sample.js').exists()
+if name == 'cbomkit-theia':
+    print(json.dumps({'bomFormat': 'CycloneDX', 'components': [{
+        'name': 'TLSv1.2', 'cryptoProperties': {'assetType': 'protocol'},
+        'evidence': {'occurrences': [{'location': 'nginx.conf'}]}
+    }]}))
+    sys.exit(0)
+results = [{'ruleId': rule, 'message': {'text': 'discard upstream evidence'},
+            'locations': [{'physicalLocation': {'artifactLocation': {'uri': uri},
+                                                 'region': {'startLine': line}}}]}
+           for rule, uri, line in [('crypto.md5', 'app.py', 9), ('crypto.md5', '../outside.py', 9),
+                                   ('pqc.rsa.detect-crypto', 'provider.py', 1)]]
+data = json.dumps({'version': '2.1.0', 'runs': [{'results': results}]})
+if name == 'cryptoscan':
+    pathlib.Path('report.json').write_text(data)
+else:
+    print(data)
+"""
+        for name in ("qscan", "cryptoscan", "cbomkit-theia", "semgrep"):
+            tool = bin_dir / name
+            tool.write_text(f"#!{sys.executable}\n" + backend)
+            tool.chmod(0o700)
+        self.write("vendor/fake.py", "hashlib.md5(data)\n")
+        self.write("certs/leaked.key", "-----BEGIN PRIVATE KEY-----\nFAKE-FIXTURE\n-----END PRIVATE KEY-----\n")
+        self.write("secrets.yaml", "kind: Secret\n")
+        self.write("keyset.json", '{"kty":"OKP","d":"synthetic"}')
+        self.write("sample.js", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfixture\n")
+        self.write("provider.py", "key = provider.create_signing_key()\n")
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+        report = self.scan("--engines", "all", "--semgrep-config", str(config), env=env)
+        matches = [hit for hit in report["findings"] if hit["rule_id"] == "weak-md5"]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(set(matches[0]["engines"]), {"builtin-python", "qscan", "cryptoscan", "semgrep"})
+        self.assertIn("cbomkit-theia", report["engines_used"])
+        self.assertTrue(any(hit["file"] == "provider.py" and hit["rule_id"] == "rsa-key-generation"
+                            for hit in report["findings"]))
+        self.assertTrue(any(item["engine"] == "cbomkit-theia" for item in report["assets"]))
+        self.assertNotIn("discard upstream evidence", json.dumps(report))
+
+
+if __name__ == "__main__":
+    unittest.main()

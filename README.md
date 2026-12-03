@@ -1,0 +1,70 @@
+<p align="center">
+  <img src="assets/key-rodeo-hero.webp" width="960" alt="Key Rodeo. Q-Day Minus One with a vermilion dot on a Q-shaped countdown dial.">
+</p>
+
+# Key Rodeo
+
+**Round up legacy cryptography before Q-Day.**
+
+Point Key Rodeo at a repository to find migration work in TLS, SSH, application code, dependencies and certificates. Review the evidence, fix one thing, and rerun the scan. Keep the cryptographic inventory, exceptions and runtime test results together.
+
+[![CI](https://github.com/altaidevorg/key-rodeo/actions/workflows/ci.yml/badge.svg)](https://github.com/altaidevorg/key-rodeo/actions/workflows/ci.yml)
+
+[Run the demo](#run-the-demo) · [Scan a repository](#scan-your-repository) · [Use the agent skill](#use-the-agent-skill) · [Runtime evidence](.agents/skills/key-rodeo/references/runtime-evidence.md)
+
+## Run the demo
+
+From a clone, run the offline demo. Python 3.10+ is required. The built-in source and configuration checks use the standard library.
+
+```sh
+git clone https://github.com/altaidevorg/key-rodeo.git
+cd key-rodeo
+./key-rodeo demo
+```
+
+<p>
+  <img src="assets/demo-run.png" width="790" alt="Synthetic TLS and SSH migration. Baseline 0 out of 100, then 61 out of 100 after changing configuration. Runtime evidence is still pending.">
+</p>
+
+The demo changes Nginx and SSH settings in a disposable fixture. The scanner still reports application and dependency findings and lists the runtime checks that remain.
+
+## Why Q-Day Minus One?
+
+Q-Day is shorthand for the point when a sufficiently capable quantum computer could break widely deployed public-key cryptography. Inventory today so you can prioritize systems by data lifetime and start testing replacements while you control the timetable. [NIST's transition roadmap](https://csrc.nist.gov/pubs/ir/8547/final)
+
+## Scan your repository
+
+```sh
+./key-rodeo scan --target /path/to/repo --engines builtin
+./key-rodeo score --target /path/to/repo
+```
+
+Use the same `--output-dir` on both commands to keep results outside the target. The default report location is `.pqc-shield/` in the target. Add `--profile cnsa2` to `scan` to use the focused CNSA policy checks. [Read about profile coverage](.agents/skills/key-rodeo/references/standards-matrix.md).
+
+| Artifact | Use it to |
+| --- | --- |
+| `findings.json` | See the file, rule, severity and recommendation, with sensitive snippets redacted |
+| `cbom.json` | Share a CycloneDX 1.6 cryptographic bill of materials after reviewing it |
+| `state.json` | Compare scores, review exceptions and see what blocks closure |
+| `POAM.md` | Track mitigations, owners and target dates |
+
+### Close the loop
+
+- Review one finding and pick an upgrade that fits the deployed providers, peers and policy.
+- Apply the approved change and rescan. Use `score --target-score 100` to require full remediation.
+- Capture actual runtime tests for the affected builds and protocols. Import a reviewed receipt with `score --evidence`. A score of 100 can still have runtime verification pending. [Evidence format and workflow](.agents/skills/key-rodeo/references/runtime-evidence.md).
+- Add `score --gate` to fail CI on open P0/P1 findings. A trusted `--baseline` lets an existing project gate new findings while it works through known ones. [CI example](.agents/skills/key-rodeo/references/remediation-playbooks.md#local-ci-gate).
+
+## Use the agent skill
+
+Key Rodeo ships an Agent Skills directory at [`.agents/skills/key-rodeo`](.agents/skills/key-rodeo/). Open the repository in a compatible agent or add the whole directory to that agent's skill location. Ask it to inventory a local project, propose one migration with primary sources and a rollback, and verify the change after approval.
+
+## Scope
+
+The built-in engine is a local static scanner. OpenSSL or LibreSSL adds certificate metadata, and optional local adapters extend coverage. The scanner's score measures progress under the chosen rules and observed inputs. Production readiness depends on the effective configuration, tested peers and the policy that applies to the deployment. [Scanner coverage and optional engines](.agents/skills/key-rodeo/references/external-tools.md).
+
+## Related tools
+
+[Gitleaks](https://github.com/gitleaks/gitleaks) scans for exposed secrets. [Trivy](https://github.com/aquasecurity/trivy) scans packages and configurations. [Syft](https://github.com/anchore/syft) generates SBOMs. [CryptoScan](https://github.com/csnp/cryptoscan) and [qScan](https://github.com/quantakrypto/pqc-tools) also inventory cryptography and support optional adapter workflows.
+
+[Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Download the Q-Day Minus One artwork](assets/q-day-minus-one.png)

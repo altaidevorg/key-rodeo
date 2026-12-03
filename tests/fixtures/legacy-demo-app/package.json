@@ -1,0 +1,7 @@
+{
+  "name": "pqc-shield-synthetic-fixture",
+  "private": true,
+  "dependencies": {
+    "jsonwebtoken": "8.5.1"
+  }
+}
