@@ -10,7 +10,7 @@ Point Key Rodeo at a repository to find migration work in TLS, SSH, application 
 
 [![CI](https://github.com/altaidevorg/key-rodeo/actions/workflows/ci.yml/badge.svg)](https://github.com/altaidevorg/key-rodeo/actions/workflows/ci.yml)
 
-[Run the demo](#run-the-demo) · [Scan a repository](#scan-your-repository) · [Use the agent skill](#use-the-agent-skill) · [Runtime evidence](.agents/skills/key-rodeo/references/runtime-evidence.md)
+[Run the demo](#run-the-demo) · [How it works](#how-it-works) · [Scan a repository](#scan-your-repository) · [Use the agent skill](#use-the-agent-skill) · [Runtime evidence](.agents/skills/key-rodeo/references/runtime-evidence.md)
 
 ## Run the demo
 
@@ -27,6 +27,14 @@ cd key-rodeo
 </p>
 
 The demo changes Nginx and SSH settings in a disposable fixture. The scanner still reports application and dependency findings and lists the runtime checks that remain.
+
+## How it works
+
+[![Key Rodeo architecture. A local scan produces findings and coverage. Scoring combines the scan record with reviewed runtime evidence to write migration state, a cryptographic inventory and an action plan.](assets/key-rodeo-architecture.png)](assets/key-rodeo-architecture.png)
+
+[![Key Rodeo migration loop. Scan, apply one approved change, rescan and import runtime test results. Full closure requires a score of 100 with no unresolved findings, coverage blockers or verification blockers.](assets/key-rodeo-migration-loop.png)](assets/key-rodeo-migration-loop.png)
+
+[Editable diagrams and details](docs/architecture.md)
 
 ## Why Q-Day Minus One?
 
