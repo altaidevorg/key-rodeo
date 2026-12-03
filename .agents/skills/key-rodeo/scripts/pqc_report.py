@@ -3,10 +3,10 @@
 import argparse
 from pathlib import Path
 
-from pqc_common import atomic_write, read_json, reject_symlinks, report_lock, report_paths
-from pqc_score import render_table
+from pqc_common import atomic_write, deduplicate, read_baseline, read_json, reject_symlinks, report_lock, report_paths
+from pqc_score import covered_files, render_table, update_records
 
-MANAGED_FILES = {".lock", "findings.json", "state.json", "cbom.json", "POAM.md", "receipt.json"}
+MANAGED_FILES = {".lock", "findings.json", "state.json", "cbom.json", "POAM.md", "receipt.json", "results.sarif"}
 
 
 def runtime_rows(state):
@@ -26,22 +26,39 @@ def flag(value):
     return "yes" if value is True else "no" if value is False else "—"
 
 
-def comparison(state):
+def baseline_changes(state, inventory, baseline):
+    history = baseline["score_history"]
+    if not history:
+        raise ValueError("Score the reviewed baseline before comparing it.")
+    previous = baseline["records"]
+    before = dict(history[-1], findings_remaining=sum(hit["status"] != "resolved" for hit in previous.values()))
+    # Use the scorer's evidence-reconciliation rules across checkouts.
+    records = update_records(inventory, deduplicate(inventory["findings"]), previous, same_scan=False)
+    resolved = sorted(identity for identity, hit in previous.items() if hit["status"] != "resolved"
+                      and records[identity]["status"] == "resolved")
+    if not covered_files(inventory) or state["full_remediation_blockers"]["coverage"]:
+        resolved = []
+    return before, records, resolved
+
+
+def comparison(state, inventory=None, baseline=None):
     history = state["score_history"]
     if not history:
         raise ValueError("Score a scan before generating a comparison.")
     current = history[-1]
     before = history[-2] if len(history) > 1 else {}
     blockers = state["full_remediation_blockers"]
+    records = state.get("records", {})
+    resolved = current.get("resolved_ids")
+    if baseline is not None:
+        before, records, resolved = baseline_changes(state, inventory, baseline)
     table = render_table([
-        ("Metric", "Before", "After"), ("---", "---", "---"),
+        ("Metric", "Before" if baseline is None else "Reviewed baseline", "After"), ("---", "---", "---"),
         ("Readiness score", before.get("score", "—"), current["score"]),
         ("Findings remaining", before.get("findings_remaining", "—"), sum(blockers["findings"].values())),
     ])
     lines = ["# Key Rodeo · Before / after", "", table, "", "## Findings closed by the latest scan", ""]
-    resolved = current.get("resolved_ids")
     if resolved:
-        records = state.get("records", {})
         closed_rows = [("ID", "Finding", "Source"), ("---", "---", "---")]
         for identity in resolved[:12]:
             hit = records.get(identity)
@@ -51,7 +68,9 @@ def comparison(state):
                 closed_rows.append((identity, hit["rule_id"], f"{hit['file']}:{hit['line']}"))
         lines.append(render_table(closed_rows))
         if len(resolved) > 12:
-            lines.append(f"\n{len(resolved) - 12} more in state.json.")
+            lines.append(f"\n{len(resolved) - 12} additional closures beyond this summary.")
+    elif baseline is not None and (not covered_files(inventory) or blockers["coverage"]):
+        lines.append("Coverage gaps prevent confirming closures against the reviewed baseline.")
     else:
         lines.append("No closures in this scan." if resolved is not None else "Older state has no closure history.")
     lines.extend(["", "## Runtime evidence", ""])
@@ -81,6 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--output-dir")
+    parser.add_argument("--baseline", help="Compare with a reviewed state.json from the same scope and profile.")
     parser.add_argument("--markdown-out", help="Also write the Markdown comparison to a file.")
     args = parser.parse_args()
     try:
@@ -98,7 +118,8 @@ def main():
                     or report["profile"] != state["profile"] or not state["score_history"]
                     or report["scan_id"] != state["score_history"][-1]["scan_id"]):
                 raise ValueError("Score the current scan in this output directory first.")
-            markdown = comparison(state)
+            baseline = read_baseline(args.baseline, state["profile"]) if args.baseline else None
+            markdown = comparison(state, report, baseline)
             if destination:
                 atomic_write(destination, markdown)
         print(markdown, end="")

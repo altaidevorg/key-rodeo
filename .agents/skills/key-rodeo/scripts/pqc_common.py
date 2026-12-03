@@ -84,6 +84,13 @@ def read_json(path):
         return json.load(handle)
 
 
+def read_baseline(path, profile):
+    baseline = read_json(Path(path).expanduser())
+    if baseline["profile"] != profile:
+        raise ValueError("Baseline must use the same profile.")
+    return baseline
+
+
 def atomic_write(path, content):
     fd, pending = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
     try:

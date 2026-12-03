@@ -4,10 +4,12 @@ import argparse
 import re
 from collections import Counter
 from datetime import date, datetime, timezone
+from html import escape
 from pathlib import Path
 
-from pqc_common import (atomic_write, deduplicate, now, read_json, report_lock, report_paths,
+from pqc_common import (atomic_write, deduplicate, now, read_baseline, read_json, report_lock, report_paths,
                         stable_hash, write_json)
+from pqc_sarif import sarif
 
 WEIGHTS = {"P0": 15, "P1": 10, "P2": 5, "P3": 2}
 BONUSES = {"pqc-kex-configured", "signature-transition", "ci-gate-configured"}
@@ -75,7 +77,9 @@ def cbom(report, findings):
 
 
 def render_cell(value):
-    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "&#124;").replace("<", "&lt;")
+    clean = "".join(character if character.isprintable() else " " for character in str(value))
+    return (escape(clean, quote=False).replace("|", "&#124;")
+            .replace("[", "&#91;").replace("]", "&#93;").replace("\\", "&#92;"))
 
 
 def render_table(rows):
@@ -315,7 +319,7 @@ def show_summary(state, records, report, output):
                       and not hit.get("identity_ambiguous")), None)
     if candidate:
         print(f"Suggested next finding: {candidate['id']} | {candidate['rule_id']} "
-              f"| {candidate['file']}:{candidate['line']} (review before proposing a change)")
+              f"| {render_cell(candidate['file'])}:{candidate['line']} (review before proposing a change)")
 
 
 def score(args):
@@ -367,6 +371,8 @@ def score(args):
                                              args.max_iterations, report, blockers))
 
         write_json(output / "cbom.json", cbom(report, hits))
+        if args.sarif:
+            write_json(output / "results.sarif", sarif(hits))
         atomic_write(output / "POAM.md", build_poam(records))
         write_json(state_file, state)
         show_summary(state, records, report, output)
@@ -377,9 +383,7 @@ def score(args):
                 return 1
             baseline = set()
             if args.baseline:
-                reference = read_json(Path(args.baseline))
-                if reference["profile"] != report["profile"]:
-                    raise ValueError("Gate baseline must use the same profile.")
+                reference = read_baseline(args.baseline, report["profile"])
                 baseline = {hit["id"] for hit in reference["records"].values()
                             if hit.get("identity_key") and not hit.get("identity_ambiguous")
                             and hit.get("scan_evidence") != "absent" and not decision_expired(hit)
@@ -412,6 +416,7 @@ def main():
     parser.add_argument("--due", metavar="YYYY-MM-DD")
     parser.add_argument("--gate", action="store_true", help="Exit 2 on an outstanding P0/P1.")
     parser.add_argument("--baseline", help="Reviewed state.json to compare with --gate.")
+    parser.add_argument("--sarif", action="store_true", help="Write results.sarif for the current inventory.")
     parser.add_argument("--evidence", help="Import reviewed runtime evidence for the current scan.")
     args = parser.parse_args()
     if (args.target_score is not None and not 0 <= args.target_score <= 100) or args.max_iterations < 1:

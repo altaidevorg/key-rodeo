@@ -24,3 +24,63 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -B -m unittest discover -s tests -v
       - run: ./key-rodeo demo
+
+  pqc-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Prepare a synthetic baseline and change
+        run: |
+          cp -R tests/fixtures/legacy-demo-app "$RUNNER_TEMP/pqc-base"
+          cp -R "$RUNNER_TEMP/pqc-base" "$RUNNER_TEMP/pqc-head"
+          ./key-rodeo scan --target "$RUNNER_TEMP/pqc-base" --output-dir "$RUNNER_TEMP/pqc-baseline" --engines builtin
+          ./key-rodeo score --target "$RUNNER_TEMP/pqc-base" --output-dir "$RUNNER_TEMP/pqc-baseline"
+          printf 'import hashlib\n\nlegacy = hashlib.md5(data)\n' > "$RUNNER_TEMP/pqc-head/new-crypto.py"
+      - name: Check reviewed baseline
+        id: baseline
+        uses: ./.github/actions/pqc-gate
+        with:
+          target: ${{ runner.temp }}/pqc-base
+          baseline: ${{ runner.temp }}/pqc-baseline/state.json
+      - name: Check new finding and export evidence
+        id: head
+        continue-on-error: true
+        uses: ./.github/actions/pqc-gate
+        with:
+          target: ${{ runner.temp }}/pqc-head
+          baseline: ${{ runner.temp }}/pqc-baseline/state.json
+          upload-artifacts: "true"
+          artifact-name: key-rodeo-action-test
+      - name: Assert gate outcomes and reports
+        if: always()
+        env:
+          BASELINE: ${{ steps.baseline.outputs.gate-exit-code }}
+          GATE: ${{ steps.head.outputs.gate-exit-code }}
+          OUTCOME: ${{ steps.head.outcome }}
+          SARIF: ${{ steps.head.outputs.sarif-file }}
+          CBOM: ${{ steps.head.outputs.cbom-file }}
+          POAM: ${{ steps.head.outputs.poam-file }}
+          COMPARISON: ${{ steps.head.outputs.comparison-file }}
+        run: |
+          test "$BASELINE" = 0
+          test "$GATE" = 2
+          test "$OUTCOME" = failure
+          test -s "$SARIF"
+          test -s "$CBOM"
+          test -s "$POAM"
+          rg -F 'Reviewed baseline' "$COMPARISON"
+          python3 - "$SARIF" <<'PYTHON'
+          import json
+          from pathlib import Path
+          import sys
+
+          sarif = json.loads(Path(sys.argv[1]).read_text())
+          locations = {location["physicalLocation"]["artifactLocation"]["uri"]
+                       for result in sarif["runs"][0]["results"] for location in result["locations"]}
+          assert "new-crypto.py" in locations
+          PYTHON
