@@ -75,4 +75,4 @@ The built-in engine is a local static scanner. OpenSSL or LibreSSL adds certific
 
 [Gitleaks](https://github.com/gitleaks/gitleaks) scans for exposed secrets. [Trivy](https://github.com/aquasecurity/trivy) scans packages and configurations. [Syft](https://github.com/anchore/syft) generates SBOMs. [CryptoScan](https://github.com/csnp/cryptoscan) and [qScan](https://github.com/quantakrypto/pqc-tools) also inventory cryptography and support optional adapter workflows.
 
-[Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Download the Q-Day Minus One artwork](assets/q-day-minus-one.png)
+[Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [MIT License](LICENSE) · [Download the Q-Day Minus One artwork](assets/q-day-minus-one.png)
