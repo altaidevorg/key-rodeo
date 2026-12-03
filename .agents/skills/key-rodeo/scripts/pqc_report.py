@@ -17,9 +17,10 @@ def runtime_rows(state):
         result = "pending"
         if check:
             result = check.get("result") or ("pass" if check["passed"] else "fail")
+        observed = check.get("observed_at", evidence.get("observed_at")) if check else None
         yield (target["id"], f"{target['kind']} · {target['file']}:{target['line']}",
                result, check.get("group") or "—", flag(check.get("peer_authentication")),
-               flag(check.get("effective_config")), evidence["environment"] if check else "—")
+               flag(check.get("effective_config")), evidence["environment"] if check else "—", observed or "—")
 
 
 def flag(value):
@@ -77,8 +78,8 @@ def comparison(state, inventory=None, baseline=None):
     rows = list(runtime_rows(state))
     if rows:
         lines.append(render_table([
-            ("ID", "Target", "Result", "Group", "Peer verified", "Config checked", "Environment"),
-            ("---", "---", "---", "---", "---", "---", "---"),
+            ("ID", "Target", "Result", "Group", "Peer verified", "Config checked", "Environment", "Observed at"),
+            ("---", "---", "---", "---", "---", "---", "---", "---"),
         ] + rows[:12]))
         if len(rows) > 12:
             lines.append(f"\n{len(rows) - 12} more in state.json.")

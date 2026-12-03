@@ -37,7 +37,7 @@ Record approval with `pqc_score.py --target TARGET --approve ID` when applicable
 
 For deferral, use `--defer ID --reason TEXT`. For deployed and verified containment, use `--contain ID --reason CONTROL_AND_EVIDENCE --owner OWNER --due YYYY-MM-DD`. Keep secrets out of these fields. Use `--reopen ID` if the evidence or exception changes. An unapplied proposal stays open.
 
-After rescanning and scoring, use [pqc_verify.py](scripts/pqc_verify.py) for a named and authorized TLS endpoint. Check the effective config for the deployed build and pass the attestation only after reviewing it. Follow [runtime evidence](references/runtime-evidence.md) for SSH and application checks. Import the reviewed receipt with `--evidence RECEIPT.json`, then run [pqc_report.py](scripts/pqc_report.py) with the same target and report directory. Failed TLS checks produce a failure receipt and exit 2. If the approved patch caused the failure, record the result before rolling back that patch and checking service recovery.
+After rescanning and scoring, use [pqc_verify.py](scripts/pqc_verify.py) for a named and authorized TLS endpoint. Check the effective config for the deployed build and pass the attestation only after reviewing it. Follow [runtime evidence](references/runtime-evidence.md) for SSH and application checks. Import a complete reviewed receipt with `--evidence RECEIPT.json` or add a separate receipt with `--append-evidence RECEIPT.json`, then run [pqc_report.py](scripts/pqc_report.py) with the same target and report directory. Failed TLS checks produce a failure receipt and exit 2. If the approved patch caused the failure, record the result before rolling back that patch and checking service recovery.
 
 ## 5. Loop or close
 

@@ -19,8 +19,15 @@ CATEGORIES = {"P0": "BROKEN_NOW", "P1": "HNDL_CRITICAL",
               "P2": "TNFL_SIGNATURES", "P3": "LEGACY_CONTAINMENT"}
 
 
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+def now(timespec="seconds"):
+    return datetime.now(timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
+
+
+def evidence_time(value):
+    observed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if observed.utcoffset() is None:
+        raise ValueError("Evidence timestamps require a time zone.")
+    return observed.astimezone(timezone.utc)
 
 
 def stable_hash(*parts):

@@ -71,11 +71,15 @@ class TLSVerificationTests(unittest.TestCase):
                 observe.assert_not_called()
                 args.target_id = "tls1"
                 self.assertEqual(pqc_verify.verify(args), 0)
+                first_receipt = json.loads(receipt_path.read_text())
+                first_observed = first_receipt["checks"][0]["observed_at"]
                 args.target_id = "tls2"
                 args.effective_config_verified = False
                 self.assertEqual(pqc_verify.verify(args), 2)
                 receipt = json.loads(receipt_path.read_text())
                 self.assertEqual(receipt["scan_id"], "current")
+                self.assertEqual(receipt["checks"][0]["observed_at"], first_observed)
+                self.assertEqual(receipt["observed_at"], receipt["checks"][1]["observed_at"])
                 self.assertEqual([entry["result"] for entry in receipt["checks"]], ["pass", "fail"])
                 self.assertEqual(receipt["checks"][1]["failure"], "effective-config-unverified")
                 observe.return_value = ("X25519", True, "")
@@ -93,7 +97,7 @@ class TLSVerificationTests(unittest.TestCase):
                 self.assertEqual(observation["group"], "X25519")
                 self.assertTrue(observation["peer_authentication"])
                 self.assertNotIn("failure", observation)
-                imported = runtime_evidence(argparse.Namespace(evidence=str(receipt_path)),
+                imported = runtime_evidence(argparse.Namespace(evidence=str(receipt_path), append_evidence=None),
                                             report, state, targets)
                 self.assertEqual(imported["checks"]["tls2"]["result"], "pending")
                 self.assertFalse(imported["checks"]["tls2"]["passed"])
