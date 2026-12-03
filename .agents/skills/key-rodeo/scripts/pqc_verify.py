@@ -234,7 +234,7 @@ def main():
     if args.kind == "ssh" and (not all((args.connect, args.known_hosts, args.sshd_config))
                                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", args.ssh_user or "")):
         parser.error("SSH requires --connect, --ssh-user, --known-hosts and --sshd-config.")
-    if args.kind == "change" and not args.test_command:
+    if args.kind == "change" and (not args.test_command or not args.test_command[0]):
         parser.error("A change check requires --test-command EXECUTABLE [ARGS ...] at the end.")
     if ((args.kind != "tls" and any(tls_options)) or (args.kind != "ssh" and any(ssh_options))
             or (args.kind != "change" and args.test_command is not None)

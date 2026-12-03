@@ -1,5 +1,6 @@
 """Regression tests for TLS receipts and scan comparison."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import getpass
 import json
 import os
@@ -9,14 +10,13 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/key-rodeo/scripts"))
 import pqc_verify
 from pqc_common import now, trusted_executable
-from pqc_report import comparison
+from pqc_report import comparison, runtime_rows
 from pqc_score import runtime_evidence
 
 
@@ -161,8 +161,9 @@ class OtherVerificationTests(unittest.TestCase):
         self.output.mkdir()
         self.report = {"target_dir": str(self.target), "scan_id": "current", "profile": "nist-8547",
                        "scan_timestamp": now()}
-        self.targets = [{"id": "ssh1", "kind": "ssh", "groups": ["mlkem768x25519-sha256"]},
-                        {"id": "app1", "kind": "change", "groups": []}]
+        self.targets = [{"id": "ssh1", "kind": "ssh", "groups": ["mlkem768x25519-sha256"],
+                         "file": "sshd_config", "line": 1},
+                        {"id": "app1", "kind": "change", "groups": [], "file": "app.py", "line": 0}]
         self.state = dict(self.report, score_history=[{"scan_id": "current"}], verification_targets=self.targets)
         (self.output / "findings.json").write_text(json.dumps(self.report))
         self.write_state()
@@ -229,12 +230,18 @@ class OtherVerificationTests(unittest.TestCase):
         result = subprocess.run([*invocation, code], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("synthetic raw command output", result.stdout + result.stderr + self.receipt.read_text())
-        self.assertTrue(all(item["passed"] for item in self.import_receipt().values()))
+        evidence = self.import_receipt()
+        self.assertTrue(all(item["passed"] for item in evidence.values()))
+        _, app = runtime_rows(dict(self.state, runtime_evidence={"checks": evidence, "environment": "synthetic"}))
+        self.assertEqual(app[2:6], ("pass", "—", "—", "—"))
         result = subprocess.run([*invocation, "raise SystemExit(4)"], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 2, result.stderr)
         evidence = self.import_receipt()
         self.assertTrue(evidence["ssh1"]["passed"])
         self.assertEqual(evidence["app1"]["result"], "fail")
+        invalid = subprocess.run([*invocation[:-2], ""], capture_output=True, text=True, check=False)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn("requires --test-command EXECUTABLE", invalid.stderr)
 
     @unittest.skipUnless(os.environ.get("KEY_RODEO_LIVE_SSH") == "1", "opt-in loopback sshd")
     def test_loopback_ssh_positive_and_wrong_pinned_key(self):
@@ -250,34 +257,26 @@ class OtherVerificationTests(unittest.TestCase):
         keys = [self.target / name for name in ("hostkey", "wrongkey")]
         for key in keys:
             subprocess.run([ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        with socket.socket() as listener:
+        with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as server:
             listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(8)
             port = listener.getsockname()[1]
-        self.args.connect = f"127.0.0.1:{port}"
-        self.args.sshd_config.write_text(f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {keys[0]}\n"
-                                        f"PidFile {self.target / 'pid'}\nKexAlgorithms {hybrid}\n"
-                                        "UsePAM no\nPasswordAuthentication no\n")
+            self.args.connect = f"127.0.0.1:{port}"
+            self.args.sshd_config.write_text(f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {keys[0]}\n"
+                                            f"KexAlgorithms {hybrid}\nUsePAM no\nPasswordAuthentication no\n")
 
-        with (self.target / "sshd.log").open("w+") as log, subprocess.Popen(
-            [sshd, "-D", "-e", "-f", str(self.args.sshd_config)], stdout=log, stderr=log
-        ) as daemon:
-            try:
-                for _ in range(50):
-                    if daemon.poll() is not None:
-                        log.seek(0)
-                        self.fail(log.read())
-                    try:
-                        with socket.create_connection(("127.0.0.1", port), timeout=0.1):
-                            break
-                    except OSError:
-                        time.sleep(0.05)
-                else:
-                    self.fail("Loopback sshd did not start.")
-                for key, expected in zip(keys, (0, 2)):
-                    public = key.with_suffix(".pub").read_text()
-                    self.args.known_hosts.write_text(f"[127.0.0.1]:{port} {public}")
-                    self.assertEqual(pqc_verify.verify(self.args), expected)
-                    self.assertEqual(self.import_receipt()["ssh1"]["passed"], expected == 0)
-            finally:
-                daemon.terminate()
-                daemon.wait(timeout=5)
+            def serve():
+                connection, _ = listener.accept()
+                with connection:
+                    return subprocess.run([sshd, "-i", "-e", "-f", str(self.args.sshd_config)],
+                                          stdin=connection, stdout=connection, stderr=subprocess.PIPE,
+                                          text=True, timeout=8, check=False)
+
+            for key, expected in zip(keys, (0, 2)):
+                public = key.with_suffix(".pub").read_text()
+                self.args.known_hosts.write_text(f"[127.0.0.1]:{port} {public}")
+                session = server.submit(serve)
+                observed = pqc_verify.verify(self.args)
+                self.assertEqual(observed, expected, session.result().stderr)
+                self.assertEqual(self.import_receipt()["ssh1"]["passed"], expected == 0)

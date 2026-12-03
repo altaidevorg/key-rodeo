@@ -19,9 +19,12 @@ def runtime_rows(state):
         if check:
             result = check.get("result") or ("pass" if check["passed"] else "fail")
         observed = check.get("observed_at", evidence.get("observed_at")) if check else None
+        transport = target["kind"] in {"tls", "ssh"}
+        peer = check.get("peer_authentication") if transport else None
+        config = check.get("effective_config") if transport else None
         yield (target["id"], f"{target['kind']} · {target['file']}:{target['line']}",
-               result, check.get("group") or "—", flag(check.get("peer_authentication")),
-               flag(check.get("effective_config")), evidence["environment"] if check else "—", observed or "—")
+               result, check.get("group") or "—", flag(peer),
+               flag(config), evidence["environment"] if check else "—", observed or "—")
 
 
 def flag(value):
