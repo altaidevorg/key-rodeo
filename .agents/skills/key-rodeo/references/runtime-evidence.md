@@ -17,7 +17,7 @@ python3 scripts/pqc_score.py --target TARGET --output-dir OUTPUT --evidence OUTP
 python3 scripts/pqc_report.py --target TARGET --output-dir OUTPUT --markdown-out OUTPUT/comparison.md
 ```
 
-A TLS check exits 0 when it passes and 2 when an observed check fails. Both results are written to `receipt.json`. Review and import failures before rolling back an approved change. Rerunning the verifier replaces the check for its target and preserves the other checks on the same scan and environment. The receipt contains the observed group and check results, without the raw handshake or certificate output. The localhost pilot covers TLS key exchange while its disposable certificates use classical signatures.
+A TLS check exits 0 when it passes and 2 when an observed check fails. Both results are written to `receipt.json`. If the config check failed, use `--effective-config-failed` to record that outcome without opening a connection. Review and import failures before rolling back an approved change. Rerunning the verifier replaces the check for its target and preserves the other checks on the same scan and environment. The receipt contains the observed group and check results, without the raw handshake or certificate output. The localhost pilot covers TLS key exchange while its disposable certificates use classical signatures.
 
 For checks performed separately, prepare a JSON receipt outside the scanned directory. Use the exact current target IDs, the negotiated group where a transport check applies, and the UTC time of the actual observation. For a `change` target, include `id`, `result`, `build` and `reference`. Supply all reviewed checks for this scan in the receipt.
 

@@ -62,8 +62,8 @@ http {{
         server_name {SERVER};
         ssl_protocols {protocol};
         {selection}
-        ssl_certificate server.pem;
-        ssl_certificate_key server.key;
+        ssl_certificate ../server.pem;
+        ssl_certificate_key ../server.key;
         location / {{ return 204; }}
     }}
 }}

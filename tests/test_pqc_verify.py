@@ -17,7 +17,8 @@ class TLSVerificationTests(unittest.TestCase):
     def args(self, temporary):
         return argparse.Namespace(target=str(temporary), output_dir="reports", target_id=None,
                                   connect="127.0.0.1:8443", server_name="key-rodeo.test", ca_file=None,
-                                  timeout=1, effective_config_verified=True, environment="synthetic",
+                                  timeout=1, effective_config_verified=True, effective_config_failed=False,
+                                  environment="synthetic",
                                   build="fixture", reference="fixture run")
 
     def test_endpoint_requires_a_single_tcp_address(self):
@@ -84,6 +85,15 @@ class TLSVerificationTests(unittest.TestCase):
                     (output / "findings.json").write_text(json.dumps(dict(report, scan_id="new")))
                     return ("X25519MLKEM768", True, "")
 
+                args.effective_config_verified = False
+                args.effective_config_failed = True
+                observe.reset_mock()
+                self.assertEqual(pqc_verify.verify(args), 2)
+                observe.assert_not_called()
+                receipt = json.loads(receipt_path.read_text())
+                self.assertEqual(receipt["checks"][1]["failure"], "effective-config-failed")
+                args.effective_config_failed = False
+                args.effective_config_verified = True
                 observe.side_effect = replace_scan
                 with self.assertRaisesRegex(ValueError, "changed during verification"):
                     pqc_verify.verify(args)

@@ -63,18 +63,21 @@ def select_target(report, state, target_id, target):
 
 def verify(args):
     target, output = report_paths(args.target, args.output_dir)
-    openssl = trusted_executable("openssl", target)
-    if not openssl:
-        raise ValueError("A trusted OpenSSL executable is required.")
-    version = subprocess.run([openssl, "version"], capture_output=True, text=True, timeout=args.timeout, check=True)
-    match = re.match(r"OpenSSL (\d+)\.(\d+)", version.stdout)
-    if not match or tuple(map(int, match.groups())) < (3, 5):
-        raise ValueError("OpenSSL 3.5 or newer is required to observe hybrid TLS groups.")
-
     with report_lock(output):
         report = read_json(output / "findings.json")
         selected = select_target(report, read_json(output / "state.json"), args.target_id, target)
-    group, peer, failure = observe(openssl, args)
+    if args.effective_config_failed:
+        group, peer, failure = "", False, "effective-config-failed"
+    else:
+        openssl = trusted_executable("openssl", target)
+        if not openssl:
+            raise ValueError("A trusted OpenSSL executable is required.")
+        version = subprocess.run([openssl, "version"], capture_output=True, text=True,
+                                 timeout=args.timeout, check=True)
+        match = re.match(r"OpenSSL (\d+)\.(\d+)", version.stdout)
+        if not match or tuple(map(int, match.groups())) < (3, 5):
+            raise ValueError("OpenSSL 3.5 or newer is required to observe hybrid TLS groups.")
+        group, peer, failure = observe(openssl, args)
     if not failure and group.casefold() not in {item.casefold() for item in selected["groups"]}:
         failure = "unexpected-or-unreported-group"
     if not failure and not args.effective_config_verified:
@@ -115,8 +118,11 @@ def main():
     parser.add_argument("--server-name", required=True, help="DNS name to send as SNI and verify.")
     parser.add_argument("--ca-file", help="Use a specific public CA bundle for peer authentication.")
     parser.add_argument("--environment", choices=("local", "synthetic", "staging"), required=True)
-    parser.add_argument("--effective-config-verified", action="store_true",
+    config = parser.add_mutually_exclusive_group()
+    config.add_argument("--effective-config-verified", action="store_true",
                         help="Attest that you checked the effective config for this deployment and scan.")
+    config.add_argument("--effective-config-failed", action="store_true",
+                        help="Record a failed config check without attempting a handshake.")
     parser.add_argument("--build", required=True, help="Short label for the deployed TLS build.")
     parser.add_argument("--reference", required=True, help="Short reference to the reviewed run.")
     parser.add_argument("--timeout", type=int, default=8)
