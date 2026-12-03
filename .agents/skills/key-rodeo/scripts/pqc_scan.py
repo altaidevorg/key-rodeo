@@ -360,7 +360,7 @@ class LocalScan:
                                           "line": position, "groups": selected})
 
     def inspect_artifacts(self, data, suffix, rel, layer, marker):
-        items, exposed = self.artifacts.inspect(data, suffix)
+        items, exposed = self.artifacts.inspect(data, suffix, inline_code=layer == "code")
         # A header in text with no parseable key remains an exposure candidate.
         raw_marker = marker and marker[1] not in {b"ENCRYPTED PRIVATE KEY", b"OPENSSH PRIVATE KEY"}
         if raw_marker:

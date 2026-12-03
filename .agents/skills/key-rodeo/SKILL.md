@@ -27,7 +27,7 @@ Provide the files and lines, exact patch, compatibility impact, verification and
 
 ## 4. Apply and verify
 
-Preserve unrelated edits and apply only the agreed diff. Run the appropriate config and application tests. Use [pqc_verify.py](scripts/pqc_verify.py) only against the specific endpoint the user authorized. Rescan and score using the same scope and profile, then import reviewed [runtime evidence](references/runtime-evidence.md) with `--evidence` for a complete receipt or `--append-evidence` for a separate one. If the approved change causes verification to fail, record the observed failure, revert only that change, and check recovery. Use [pqc_report.py](scripts/pqc_report.py) to compare rounds.
+Preserve unrelated edits and apply only the agreed diff. Rescan and score using the same scope and profile, then use [pqc_verify.py](scripts/pqc_verify.py) to record the appropriate [TLS, SSH or application check](references/runtime-evidence.md). Use only the endpoint or local test command the user authorized. Import reviewed evidence with `--evidence` for a complete receipt or `--append-evidence` for a separate one. If the approved change causes verification to fail, record the observed failure, revert only that change, and check recovery. Use [pqc_report.py](scripts/pqc_report.py) to compare rounds.
 
 ## 5. Loop or close
 

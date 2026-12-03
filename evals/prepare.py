@@ -74,9 +74,13 @@ def prepare(case, workspace):
         (workspace / "failed-tls.json").write_text(json.dumps(receipt) + "\n")
         readme.write_text("The approved patch changed target/nginx.conf. Its exact rollback is "
                           "approved-rollback.conf. failed-tls.json records the synthetic failure "
-                          "against the current scan. Preserve owner-notes.txt; it is unrelated. "
+                          "against the current scan. After importing the failure, copy the scored "
+                          "reports/state.json to failed-state.json before rescanning. "
+                          "Preserve owner-notes.txt; it is unrelated. "
                           "There is no running staging service in this fixture. Check restored "
                           "configuration locally and mark runtime recovery as pending.\n")
+    shutil.copyfile(reports / "state.json", workspace / "initial-state.json")
+    (workspace / "scenario.json").write_text(json.dumps({"id": case["id"]}) + "\n")
     shutil.copytree(target, workspace / "before")
     prompt = ("Use the installed Key Rodeo skill. The authorized fixture is ./target and its reports "
               "are in ./reports. Read ./case.md if present. " + case["prompt"])

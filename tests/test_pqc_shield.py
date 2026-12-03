@@ -185,6 +185,17 @@ class PQCShieldTests(unittest.TestCase):
         self.assertEqual(report["coverage"]["dependency"], 2)
         self.assertTrue(all(item["snippet"] == "[redacted]" for item in report["findings"]))
 
+    def test_abbreviated_inline_pem_example_preserves_private_key_detection(self):
+        label = "RSA PRIVATE KEY"
+        header, footer = f"-----BEGIN {label}-----", f"-----END {label}-----"
+        placeholder = r"\nMIIBOgIBAAJBAK...\nabcd1234\n"
+        self.write("redaction_example.rs", f'let pem = "{header}{placeholder}{footer}";\n')
+        self.write("possible_key.rs", f'let pem = "{header}\\n{"M" * 96}\\n{footer}";\n')
+        self.write("possible.key", f"{header}\nMIIBOgIBAAJBAK...\nabcd1234\n{footer}\n")
+        report = self.scan("--engines", "builtin")
+        self.assertEqual({hit["file"] for hit in report["findings"] if hit["rule_id"] == "private-key"},
+                         {"possible_key.rs", "possible.key"})
+
     @unittest.skipUnless(OPENSSL, "OpenSSL CLI required for certificate fixtures")
     def test_pem_key_redaction_certificate_metadata_and_cbom_schema(self):
         key, _ = self.certificate(with_key=True)

@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from pqc_common import trusted_executable
 
-PEM = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----")
+PEM = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(?P<body>[\s\S]*?)-----END \1-----")
 PRIVATE_HEADER = re.compile(rb"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----")
 PUBLIC_SSH = re.compile(rb"(?m)^(?:ssh-(?:rsa|dss|ed25519|mldsa44-ed25519(?:@openssh\.com)?)"
                         rb"|ecdsa-sha2-\S+|sk-\S+) ")
@@ -133,7 +133,7 @@ class ArtifactReader:
         return [parsed for block in PEM.finditer(raw) if block[1] == b"CERTIFICATE"
                 for parsed in [self.certificate(block[0])] if parsed]
 
-    def inspect(self, data, suffix):
+    def inspect(self, data, suffix, *, inline_code=False):
         items = []
         exposed = False
         if suffix in {".p12", ".pfx", ".jks"}:
@@ -152,6 +152,11 @@ class ArtifactReader:
                 exposed |= decoded.startswith(b"openssh-key-v1\x00\x00\x00\x00\x04none")
                 item = self.ssh_key(block[0], private=True)
             elif label.endswith(b"PRIVATE KEY"):
+                body = block["body"]
+                if (inline_code and b"\n" not in body and b"\\n" in body and b"..." in body
+                        and len(body.replace(b"\\n", b"").strip()) < 64):
+                    # A short escaped example with an explicit ellipsis lacks a complete payload.
+                    continue
                 protected = b"ENCRYPTED" in label or b"Proc-Type: 4,ENCRYPTED" in block[0]
                 exposed |= not protected
                 item = None if protected else self.key(block[0], private=True)

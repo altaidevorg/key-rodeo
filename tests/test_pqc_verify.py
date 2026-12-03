@@ -1,23 +1,28 @@
 """Regression tests for TLS receipts and scan comparison."""
 import argparse
+import getpass
 import json
+import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents/skills/key-rodeo/scripts"))
 import pqc_verify
-from pqc_common import now
+from pqc_common import now, trusted_executable
 from pqc_report import comparison
 from pqc_score import runtime_evidence
 
 
 class TLSVerificationTests(unittest.TestCase):
     def args(self, temporary):
-        return argparse.Namespace(target=str(temporary), output_dir="reports", target_id=None,
+        return argparse.Namespace(target=str(temporary), output_dir="reports", target_id=None, kind="tls",
                                   connect="127.0.0.1:8443", server_name="key-rodeo.test", ca_file=None,
                                   timeout=1, effective_config_verified=True, effective_config_failed=False,
                                   environment="synthetic",
@@ -145,3 +150,134 @@ class TLSVerificationTests(unittest.TestCase):
         self.assertIn("| pending | X25519 | yes | yes | staging |", report)
         self.assertIn("| fail | X25519 | yes | no | staging |", report)
         self.assertIn("| pending | — | — | — | — |", report)
+
+
+class OtherVerificationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.target = Path(temporary.name).resolve()
+        self.output = self.target / "reports"
+        self.output.mkdir()
+        self.report = {"target_dir": str(self.target), "scan_id": "current", "profile": "nist-8547",
+                       "scan_timestamp": now()}
+        self.targets = [{"id": "ssh1", "kind": "ssh", "groups": ["mlkem768x25519-sha256"]},
+                        {"id": "app1", "kind": "change", "groups": []}]
+        self.state = dict(self.report, score_history=[{"scan_id": "current"}], verification_targets=self.targets)
+        (self.output / "findings.json").write_text(json.dumps(self.report))
+        self.write_state()
+        self.receipt = self.output / "receipt.json"
+        self.args = argparse.Namespace(target=str(self.target), output_dir=str(self.output), target_id=None,
+                                       timeout=5, environment="synthetic", build="fixture", reference="fixture test")
+
+    def write_state(self):
+        (self.output / "state.json").write_text(json.dumps(self.state))
+
+    def ssh_args(self):
+        self.args.kind = "ssh"
+        self.args.connect = "127.0.0.1:2222"
+        self.args.ssh_user = getpass.getuser()
+        self.args.ssh_context = None
+        self.args.sshd_config = self.target / "sshd_config"
+        self.args.known_hosts = self.target / "pinned hosts"
+        self.args.sshd_config.touch()
+        self.args.known_hosts.touch()
+
+    def import_receipt(self):
+        args = argparse.Namespace(evidence=str(self.receipt), append_evidence=None)
+        return runtime_evidence(args, self.report, self.state, self.targets)["checks"]
+
+    @patch("pqc_verify.trusted_executable", side_effect=lambda name, _: f"/trusted/{name}")
+    @patch("pqc_verify.subprocess.run")
+    def test_ssh_checks_effective_kex_and_requires_a_verified_host_key(self, process, _tool):
+        self.ssh_args()
+        group = self.targets[0]["groups"][0]
+        config = subprocess.CompletedProcess([], 0, f"kexalgorithms {group},curve25519-sha256\n", "")
+        handshake = (f"debug1: kex: algorithm: {group}\n"
+                     "debug1: Host '[127.0.0.1]:2222' is known and matches the ED25519 host key.\n"
+                     "debug1: SSH2_MSG_NEWKEYS received\nfixture sensitive raw output\n")
+        process.side_effect = [config, subprocess.CompletedProcess([], 255, "", handshake)]
+        self.assertEqual(pqc_verify.verify(self.args), 0)
+        command = process.call_args.args[0]
+        self.assertIn("StrictHostKeyChecking=yes", command)
+        self.assertIn("PreferredAuthentications=none", command)
+        self.assertIn("IdentityAgent=none", command)
+        self.assertIn("-nNT", command)
+        self.assertEqual(command[-2:], ["--", "127.0.0.1"])
+        self.assertNotIn("fixture sensitive raw output", self.receipt.read_text())
+        self.assertTrue(self.import_receipt()["ssh1"]["passed"])
+
+        mismatch = subprocess.CompletedProcess([], 0, "kexalgorithms curve25519-sha256\n", "")
+        process.side_effect = [mismatch, subprocess.CompletedProcess([], 255, "", handshake)]
+        self.assertEqual(pqc_verify.verify(self.args), 2)
+        self.assertFalse(self.import_receipt()["ssh1"]["effective_config"])
+        partial = handshake.replace("debug1: SSH2_MSG_NEWKEYS received\n", "")
+        process.side_effect = [config, subprocess.CompletedProcess([], 255, "", partial)]
+        self.assertEqual(pqc_verify.verify(self.args), 2)
+        self.assertFalse(self.import_receipt()["ssh1"]["peer_authentication"])
+
+    def test_change_cli_executes_only_the_explicit_test_and_preserves_checks(self):
+        self.ssh_args()
+        group = self.targets[0]["groups"][0]
+        with patch("pqc_verify.observe_ssh", return_value=(group, True, True, "")):
+            self.assertEqual(pqc_verify.verify(self.args), 0)
+        launcher = Path(__file__).resolve().parents[1] / "key-rodeo"
+        invocation = [sys.executable, "-B", str(launcher), "verify", "--kind", "change", "--target",
+                      str(self.target), "--output-dir", str(self.output), "--environment", "synthetic",
+                      "--build", "fixture", "--reference", "unit test", "--test-command", "python3", "-c"]
+        code = f"import os; assert os.getcwd() == {str(self.target)!r}; print('synthetic raw command output')"
+        result = subprocess.run([*invocation, code], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("synthetic raw command output", result.stdout + result.stderr + self.receipt.read_text())
+        self.assertTrue(all(item["passed"] for item in self.import_receipt().values()))
+        result = subprocess.run([*invocation, "raise SystemExit(4)"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        evidence = self.import_receipt()
+        self.assertTrue(evidence["ssh1"]["passed"])
+        self.assertEqual(evidence["app1"]["result"], "fail")
+
+    @unittest.skipUnless(os.environ.get("KEY_RODEO_LIVE_SSH") == "1", "opt-in loopback sshd")
+    def test_loopback_ssh_positive_and_wrong_pinned_key(self):
+        self.ssh_args()
+        ssh, sshd = (trusted_executable(name) for name in ("ssh", "sshd"))
+        ssh_keygen = shutil.which("ssh-keygen")
+        self.assertTrue(ssh and sshd and ssh_keygen)
+        capabilities = subprocess.check_output([ssh, "-Q", "kex"], text=True).splitlines()
+        hybrid = next(group for group in ("mlkem768x25519-sha256", "sntrup761x25519-sha512",
+                                          "sntrup761x25519-sha512@openssh.com") if group in capabilities)
+        self.targets[0]["groups"] = [hybrid]
+        self.write_state()
+        keys = [self.target / name for name in ("hostkey", "wrongkey")]
+        for key in keys:
+            subprocess.run([ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        self.args.connect = f"127.0.0.1:{port}"
+        self.args.sshd_config.write_text(f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {keys[0]}\n"
+                                        f"PidFile {self.target / 'pid'}\nKexAlgorithms {hybrid}\n"
+                                        "UsePAM no\nPasswordAuthentication no\n")
+
+        with (self.target / "sshd.log").open("w+") as log, subprocess.Popen(
+            [sshd, "-D", "-e", "-f", str(self.args.sshd_config)], stdout=log, stderr=log
+        ) as daemon:
+            try:
+                for _ in range(50):
+                    if daemon.poll() is not None:
+                        log.seek(0)
+                        self.fail(log.read())
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                            break
+                    except OSError:
+                        time.sleep(0.05)
+                else:
+                    self.fail("Loopback sshd did not start.")
+                for key, expected in zip(keys, (0, 2)):
+                    public = key.with_suffix(".pub").read_text()
+                    self.args.known_hosts.write_text(f"[127.0.0.1]:{port} {public}")
+                    self.assertEqual(pqc_verify.verify(self.args), expected)
+                    self.assertEqual(self.import_receipt()["ssh1"]["passed"], expected == 0)
+            finally:
+                daemon.terminate()
+                daemon.wait(timeout=5)
