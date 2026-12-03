@@ -275,7 +275,9 @@ def runtime_evidence(args, report, state, targets):
             accepted = group.casefold() if target["kind"] == "tls" else group
             passed = passed and accepted in expected and check.get("effective_config") is True \
                 and check.get("peer_authentication") is True
-        verified[identity] = {"passed": passed, "build": build, "reference": reference,
+        pending = check.get("result") == "pending" and target["kind"] == "tls" and not target["groups"]
+        result = "pass" if passed else "pending" if pending else "fail"
+        verified[identity] = {"passed": passed, "result": result, "build": build, "reference": reference,
                               "group": group, "effective_config": check.get("effective_config") is True,
                               "peer_authentication": check.get("peer_authentication") is True}
     return {"scan_id": report["scan_id"], "observed_at": evidence["observed_at"],

@@ -14,7 +14,9 @@ def runtime_rows(state):
     checks = evidence.get("checks", {})
     for target in state["verification_targets"]:
         check = checks.get(target["id"], {})
-        result = "pending" if not check else "pass" if check["passed"] else "fail"
+        result = "pending"
+        if check:
+            result = check.get("result") or ("pass" if check["passed"] else "fail")
         yield (target["id"], f"{target['kind']} · {target['file']}:{target['line']}",
                result, check.get("group") or "—", flag(check.get("peer_authentication")),
                flag(check.get("effective_config")), evidence["environment"] if check else "—")
@@ -39,11 +41,15 @@ def comparison(state):
     lines = ["# Key Rodeo · Before / after", "", table, "", "## Findings closed by the latest scan", ""]
     resolved = current.get("resolved_ids")
     if resolved:
-        lines.append(render_table([("ID", "Finding", "Source"), ("---", "---", "---")] + [
-            (identity, state["records"][identity]["rule_id"],
-             f"{state['records'][identity]['file']}:{state['records'][identity]['line']}")
-            for identity in resolved[:12]
-        ]))
+        records = state.get("records", {})
+        closed_rows = [("ID", "Finding", "Source"), ("---", "---", "---")]
+        for identity in resolved[:12]:
+            hit = records.get(identity)
+            if hit is None:
+                closed_rows.append((identity, "Stored record unavailable", "—"))
+            else:
+                closed_rows.append((identity, hit["rule_id"], f"{hit['file']}:{hit['line']}"))
+        lines.append(render_table(closed_rows))
         if len(resolved) > 12:
             lines.append(f"\n{len(resolved) - 12} more in state.json.")
     else:

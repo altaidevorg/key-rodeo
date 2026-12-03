@@ -78,15 +78,20 @@ def verify(args):
         if not match or tuple(map(int, match.groups())) < (3, 5):
             raise ValueError("OpenSSL 3.5 or newer is required to observe hybrid TLS groups.")
         group, peer, failure = observe(openssl, args)
-    if not failure and group.casefold() not in {item.casefold() for item in selected["groups"]}:
+    expected = {item.casefold() for item in selected["groups"]}
+    if not failure and (not group or expected and group.casefold() not in expected):
         failure = "unexpected-or-unreported-group"
     if not failure and not args.effective_config_verified:
         failure = "effective-config-unverified"
-    check = {"id": selected["id"], "result": "fail" if failure else "pass", "group": group,
+    pending = not failure and not expected
+    result = "fail" if failure else "pending" if pending else "pass"
+    check = {"id": selected["id"], "result": result, "group": group,
              "peer_authentication": peer, "effective_config": args.effective_config_verified,
              "build": args.build, "reference": args.reference}
     if failure:
         check["failure"] = failure
+    elif pending:
+        check["reason"] = "expected-group-unconfigured"
     with report_lock(output):
         current = read_json(output / "findings.json")
         if current["scan_id"] != report["scan_id"]:
@@ -103,10 +108,11 @@ def verify(args):
         checks[check["id"]] = check
         write_json(receipt_file, {"scan_id": current["scan_id"], "observed_at": now(),
                                   "environment": args.environment, "checks": list(checks.values())})
-    print(f"TLS {check['result']} | target {selected['id']} | group {group or 'unavailable'}"
-          + (f" | {failure}" if failure else ""))
+    note = check.get("failure") or check.get("reason")
+    print(f"TLS {result} | target {selected['id']} | group {group or 'unavailable'}"
+          + (f" | {note}" if note else ""))
     print(f"Receipt: {receipt_file}")
-    return 2 if failure else 0
+    return 2 if failure else 3 if pending else 0
 
 
 def main():

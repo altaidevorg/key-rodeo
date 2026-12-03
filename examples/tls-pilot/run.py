@@ -2,6 +2,7 @@
 """Run the Key Rodeo migration against a disposable loopback Nginx service."""
 import argparse
 from contextlib import contextmanager
+import errno
 import json
 from pathlib import Path
 import shutil
@@ -70,32 +71,60 @@ http {{
 """, encoding="utf-8")
 
 
+def ready(service, pid_file):
+    for _ in range(100):
+        if service.poll() is not None:
+            return False
+        try:
+            if pid_file.read_text(encoding="utf-8").strip() == str(service.pid):
+                return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def port_conflict(error):
+    return "bind()" in error and "in use" in error
+
+
 @contextmanager
-def server(nginx, work, config, port):
+def server(nginx, work, config, modern, preferred_port=0):
     command = [nginx, "-e", "stderr", "-p", str(work), "-c", str(config)]
-    run(*command, "-t")
-    with (work / "nginx-runtime.log").open("w+", encoding="utf-8") as logs:
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=logs, stderr=logs) as service:
+    for attempt in range(3):
+        with socket.socket() as reservation:
             try:
-                for _ in range(100):
-                    if service.poll() is not None:
-                        logs.seek(0)
-                        raise ValueError(f"Pilot Nginx exited: {logs.read().strip()}")
-                    try:
-                        with socket.create_connection(("127.0.0.1", port), timeout=0.15):
-                            break
-                    except OSError:
-                        time.sleep(0.05)
-                else:
-                    raise ValueError("Pilot Nginx did not start on loopback.")
-                yield
-            finally:
-                if service.poll() is None:
-                    service.terminate()
-                    try:
-                        service.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        service.kill()
+                reservation.bind(("127.0.0.1", preferred_port if attempt == 0 else 0))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                continue
+            port = reservation.getsockname()[1]
+            configuration(config, port, modern)
+        try:
+            run(*command, "-t")
+        except ValueError as error:
+            if port_conflict(str(error)):
+                continue
+            raise
+        with (work / "nginx-runtime.log").open("w+", encoding="utf-8") as logs:
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=logs, stderr=logs) as service:
+                try:
+                    if ready(service, work / "nginx.pid"):
+                        yield port
+                        return
+                    logs.seek(0)
+                    error = logs.read().strip()
+                    if not port_conflict(error):
+                        raise ValueError(f"Pilot Nginx did not start: {error or 'no PID file'}")
+                finally:
+                    if service.poll() is None:
+                        service.terminate()
+                        try:
+                            service.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            service.kill()
+    raise ValueError("Pilot Nginx could not bind to a loopback port after three attempts.")
 
 
 def artifact(path):
@@ -106,27 +135,22 @@ def pilot(work, openssl, nginx, save_to):
     target, reports = work / "fixture", work / "reports"
     target.mkdir()
     config = target / "nginx.conf"
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
     ca = make_certificates(openssl, work)
-    address = f"127.0.0.1:{port}"
     shared = ("--target", str(target), "--output-dir", str(reports))
 
     def rodeo(command, *args, expected=0):
         return run(sys.executable, "-B", str(ROOT / "key-rodeo"), command, *shared, *args, expected=expected)
 
-    configuration(config, port, modern=False)
-    with server(nginx, work, config, port):
+    with server(nginx, work, config, modern=False) as baseline_port:
         run(openssl, "s_client", "-brief", "-nocommands", "-tls1_2", "-cipher", "AES128-GCM-SHA256",
-            "-connect", address, "-servername", SERVER, "-verify_hostname", SERVER, "-verify_return_error",
+            "-connect", f"127.0.0.1:{baseline_port}", "-servername", SERVER, "-verify_hostname", SERVER, "-verify_return_error",
             "-CAfile", str(ca))
         rodeo("scan", "--engines", "builtin")
         rodeo("score", "--target-score", "100")
         print("Before: observed TLS 1.2 with static RSA key exchange.")
 
-    configuration(config, port, modern=True)
-    with server(nginx, work, config, port):
+    with server(nginx, work, config, modern=True, preferred_port=baseline_port) as modern_port:
+        address = f"127.0.0.1:{modern_port}"
         rodeo("scan", "--engines", "builtin")
         rodeo("score")
         build_info = subprocess.run([nginx, "-V"], capture_output=True, text=True, timeout=5, check=True)
