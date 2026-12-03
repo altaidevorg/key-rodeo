@@ -88,6 +88,58 @@ class PQCShieldTests(unittest.TestCase):
         pgp = [(hit["file"], hit["line"]) for hit in report["findings"] if hit["rule_id"] == "private-key"]
         self.assertEqual(pgp, [("sample.asc", 2)])
 
+    def test_sarif_tracks_current_findings_and_preserves_identity_after_line_shift(self):
+        name = "feature code/legacy#digest.py"
+        self.write(name, (self.target / "app.py").read_text())
+        locations = []
+        fingerprints = []
+        for source in ("", "# Shift the finding without changing its context.\n"):
+            if source:
+                file = self.target / name
+                file.write_text(source + file.read_text())
+            self.scan("--engines", "builtin")
+            self.score("--sarif", "--gate", code=2)
+            result = self.report("results.sarif")
+            self.assertEqual(result["version"], "2.1.0")
+            run = result["runs"][0]
+            self.assertEqual(run["tool"]["driver"]["name"], "Key Rodeo")
+            self.assertEqual(len({rule["id"] for rule in run["tool"]["driver"]["rules"]}),
+                             len(run["tool"]["driver"]["rules"]))
+            uri = "feature%20code/legacy%23digest.py"
+            finding = next(item for item in run["results"] if item["ruleId"] == "weak-md5" and
+                           item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri)
+            location = finding["locations"][0]["physicalLocation"]
+            self.assertEqual(set(location["artifactLocation"]), {"uri"})
+            self.assertEqual(finding["level"], "error")
+            self.assertNotIn("hashlib", json.dumps(finding))
+            locations.append(location["region"]["startLine"])
+            fingerprints.append(finding["partialFingerprints"])
+        self.assertEqual(locations, [9, 10])
+        self.assertEqual(fingerprints[0], fingerprints[1])
+
+    def test_report_compares_reviewed_baseline_without_replaying_exceptions(self):
+        self.scan("--engines", "builtin")
+        initial = self.score()
+        baseline = self.work / "baseline.json"
+        shutil.copyfile(self.output / "state.json", baseline)
+        after = self.work / "after"
+        self.modernize()
+        self.scan("--engines", "builtin", output=after)
+        self.score(output=after)
+        saved_state = (after / "state.json").read_bytes()
+        report = self.invoke("pqc_report.py", "--baseline", str(baseline), output=after).stdout
+        self.assertIn("| Metric | Reviewed baseline | After |", report)
+        self.assertIn(f"| Readiness score | {initial['score_history'][0]['score']} |", report)
+        self.assertIn("| tls-rsa-key-transport |", report)
+        self.assertEqual((after / "state.json").read_bytes(), saved_state)
+
+        (self.target / "uncovered.py").symlink_to(self.target / "app.py")
+        self.scan("--engines", "builtin", output=after)
+        self.score(output=after)
+        incomplete = self.invoke("pqc_report.py", "--baseline", str(baseline), output=after).stdout
+        self.assertIn("Coverage gaps prevent confirming closures", incomplete)
+        self.assertNotIn("| tls-rsa-key-transport |", incomplete)
+
     def test_builtin_inventory_with_no_external_executables(self):
         report = self.scan("--engines", "auto", env=dict(os.environ, PATH=str(self.work)))
         self.assertEqual(report["engines_used"], ["builtin-python"])
@@ -440,7 +492,9 @@ else:
             tool.write_text(f"#!{sys.executable}\n" + backend)
             tool.chmod(0o700)
         self.write("vendor/fake.py", "hashlib.md5(data)\n")
-        self.write("certs/leaked.key", "-----BEGIN PRIVATE KEY-----\nFAKE-FIXTURE\n-----END PRIVATE KEY-----\n")
+        # Construct the test envelope without putting a PEM block in this source file.
+        armor = "PRIVATE KEY-----"
+        self.write("certs/leaked.key", f"-----BEGIN {armor}\nFAKE-FIXTURE\n-----END {armor}\n")
         self.write("secrets.yaml", "kind: Secret\n")
         self.write("keyset.json", '{"kty":"OKP","d":"synthetic"}')
         self.write("sample.js", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfixture\n")
