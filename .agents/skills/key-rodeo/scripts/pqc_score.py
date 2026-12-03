@@ -260,7 +260,9 @@ def merge_evidence(previous, incoming, target_ids):
             if observed < prior:
                 raise ValueError(f"Evidence for target {identity} is older than the stored observation.")
             if observed == prior and check != existing:
-                # When timestamps tie, a failure takes precedence over a pass.
+                # A tied pass must not erase a failure or block other checks in the receipt.
+                if existing.get("result") == "fail" and check["passed"]:
+                    continue
                 if not (existing["passed"] and check["result"] == "fail"):
                     raise ValueError(f"Conflicting evidence for target {identity} has the same timestamp.")
         checks[identity] = check

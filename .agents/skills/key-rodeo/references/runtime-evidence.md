@@ -43,7 +43,7 @@ For checks performed separately, prepare a JSON receipt outside the scanned dire
 
 Use `--evidence RECEIPT.json` with the scorer to replace the scan’s complete set of checks. Add a separate reviewed receipt with `--append-evidence RECEIPT.json` to retain checks for other targets. Both modes require the current scan ID. Append also requires the same environment as the saved checks.
 
-A check can record its own `observed_at`. Older receipts use the receipt timestamp for checks without a separate timestamp. Appending an older observation for an already checked target rejects that receipt without changing state. Newer observations replace the result for that target. At equal timestamps a failure takes precedence over a success, exact retries behave the same, and other conflicts require a more precise observation time.
+A check can record its own `observed_at`. Older receipts use the receipt timestamp for checks without a separate timestamp. Appending an older observation for an already checked target rejects that receipt without changing state. Newer observations replace the result for that target. At equal timestamps a failure takes precedence over a success for that target. Other checks in the same receipt can still be added. Exact retries behave the same, and conflicting observations with the same outcome require a more precise observation time.
 
 Use `result: "fail"` for a check that failed. Missing, stale, pending or failing checks remain in `full_remediation_blockers.verification`. A new scan requires a receipt for its ID. Retain only a short build label and test reference. Keep credentials, keys and raw command output in the approved test environment.
 

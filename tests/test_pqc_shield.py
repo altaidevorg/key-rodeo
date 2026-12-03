@@ -351,10 +351,12 @@ class PQCShieldTests(unittest.TestCase):
         self.assertEqual(failed["full_remediation_blockers"]["verification"], [tls_id])
         self.assertTrue(failed["runtime_evidence"]["checks"][change_id]["passed"])
 
-        write_receipt([tls], 4)
-        conflict = self.invoke("pqc_score.py", "--append-evidence", str(receipt), code=1)
-        self.assertIn("same timestamp", conflict.stderr)
-        self.assertEqual(self.report("state.json"), failed)
+        write_receipt([dict(tls, observed_at=stamp(4)), dict(app, observed_at=stamp(5))], 5)
+        still_failed = self.score("--append-evidence", str(receipt))
+        self.assertEqual(still_failed["runtime_evidence"]["checks"][tls_id],
+                         failed["runtime_evidence"]["checks"][tls_id])
+        self.assertEqual(still_failed["runtime_evidence"]["checks"][change_id]["observed_at"], stamp(5))
+        self.assertEqual(still_failed["full_remediation_blockers"]["verification"], [tls_id])
 
         write_receipt([tls], 5)
         recovered = self.score("--append-evidence", str(receipt))
