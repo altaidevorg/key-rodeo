@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/key-rodeo-hero.webp" width="960" alt="Key Rodeo. Q-Day Minus One with a vermilion dot on a Q-shaped countdown dial.">
+  <img src="assets/key-rodeo-hero.webp" width="960" alt="Key Rodeo. Q-Day Minus One with a braided lasso forming a Q, with a vermilion countdown marker.">
 </p>
 
 # Key Rodeo
