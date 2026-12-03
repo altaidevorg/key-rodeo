@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Render a compact comparison of the latest two scored scans."""
+import argparse
+from pathlib import Path
+
+from pqc_common import atomic_write, read_json, reject_symlinks, report_lock, report_paths
+from pqc_score import render_table
+
+MANAGED_FILES = {".lock", "findings.json", "state.json", "cbom.json", "POAM.md", "receipt.json"}
+
+
+def runtime_rows(state):
+    evidence = state.get("runtime_evidence") or {}
+    checks = evidence.get("checks", {})
+    for target in state["verification_targets"]:
+        check = checks.get(target["id"], {})
+        result = "pending" if not check else "pass" if check["passed"] else "fail"
+        yield (target["id"], f"{target['kind']} · {target['file']}:{target['line']}",
+               result, check.get("group") or "—", flag(check.get("peer_authentication")),
+               flag(check.get("effective_config")), evidence["environment"] if check else "—")
+
+
+def flag(value):
+    return "yes" if value is True else "no" if value is False else "—"
+
+
+def comparison(state):
+    history = state["score_history"]
+    if not history:
+        raise ValueError("Score a scan before generating a comparison.")
+    current = history[-1]
+    before = history[-2] if len(history) > 1 else {}
+    blockers = state["full_remediation_blockers"]
+    table = render_table([
+        ("Metric", "Before", "After"), ("---", "---", "---"),
+        ("Readiness score", before.get("score", "—"), current["score"]),
+        ("Findings remaining", before.get("findings_remaining", "—"), sum(blockers["findings"].values())),
+    ])
+    lines = ["# Key Rodeo · Before / after", "", table, "", "## Findings closed by the latest scan", ""]
+    resolved = current.get("resolved_ids")
+    if resolved:
+        lines.append(render_table([("ID", "Finding", "Source"), ("---", "---", "---")] + [
+            (identity, state["records"][identity]["rule_id"],
+             f"{state['records'][identity]['file']}:{state['records'][identity]['line']}")
+            for identity in resolved[:12]
+        ]))
+        if len(resolved) > 12:
+            lines.append(f"\n{len(resolved) - 12} more in state.json.")
+    else:
+        lines.append("No closures in this scan." if resolved is not None else "Older state has no closure history.")
+    lines.extend(["", "## Runtime evidence", ""])
+    rows = list(runtime_rows(state))
+    if rows:
+        lines.append(render_table([
+            ("ID", "Target", "Result", "Group", "Peer verified", "Config checked", "Environment"),
+            ("---", "---", "---", "---", "---", "---", "---"),
+        ] + rows[:12]))
+        if len(rows) > 12:
+            lines.append(f"\n{len(rows) - 12} more in state.json.")
+    else:
+        lines.append("No runtime targets recorded.")
+    lines.extend(["", "## Remaining blockers", "",
+                  f"- Findings: {counts(blockers['findings'])}",
+                  f"- Coverage: {counts(blockers['coverage'])}",
+                  f"- Runtime: {len(blockers['verification'])} pending or failed",
+                  f"- Loop: {state['stop_reason']}"])
+    return "\n".join(lines) + "\n"
+
+
+def counts(values):
+    return ", ".join(f"{key}={value}" for key, value in sorted(values.items())) or "None"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--output-dir")
+    parser.add_argument("--markdown-out", help="Also write the Markdown comparison to a file.")
+    args = parser.parse_args()
+    try:
+        target, output = report_paths(args.target, args.output_dir)
+        destination = Path(args.markdown_out).expanduser().absolute() if args.markdown_out else None
+        if destination:
+            reject_symlinks(destination)
+            destination = destination.resolve()
+            if destination.parent == output and destination.name in MANAGED_FILES:
+                raise ValueError("The Markdown report must have its own path.")
+        with report_lock(output):
+            report = read_json(output / "findings.json")
+            state = read_json(output / "state.json")
+            if (report["target_dir"] != str(target) or state["target_dir"] != str(target)
+                    or report["profile"] != state["profile"] or not state["score_history"]
+                    or report["scan_id"] != state["score_history"][-1]["scan_id"]):
+                raise ValueError("Score the current scan in this output directory first.")
+            markdown = comparison(state)
+            if destination:
+                atomic_write(destination, markdown)
+        print(markdown, end="")
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        parser.exit(1, f"Reporting failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

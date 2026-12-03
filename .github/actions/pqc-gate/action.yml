@@ -1,0 +1,32 @@
+name: Key Rodeo PQC gate
+description: Run the built-in Key Rodeo scanner and gate new P0 or P1 findings against a reviewed baseline.
+inputs:
+  target:
+    description: Local repository directory to scan.
+    default: .
+  profile:
+    description: Key Rodeo scan profile.
+    default: nist-8547
+  baseline:
+    description: Optional path to a state.json from a trusted, reviewed baseline with the same profile.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KEY_RODEO_ROOT: ${{ github.action_path }}/../../..
+        KEY_RODEO_TARGET: ${{ inputs.target }}
+        KEY_RODEO_PROFILE: ${{ inputs.profile }}
+        KEY_RODEO_BASELINE: ${{ inputs.baseline }}
+      run: |
+        reports="$(mktemp -d)"
+        trap 'rm -rf -- "$reports"' EXIT
+        python3 -B "$KEY_RODEO_ROOT/key-rodeo" scan --target "$KEY_RODEO_TARGET" \
+          --output-dir "$reports" --profile "$KEY_RODEO_PROFILE" --engines builtin
+        gate=(--gate)
+        if [[ -n "$KEY_RODEO_BASELINE" ]]; then
+          gate+=(--baseline "$KEY_RODEO_BASELINE")
+        fi
+        python3 -B "$KEY_RODEO_ROOT/key-rodeo" score --target "$KEY_RODEO_TARGET" \
+          --output-dir "$reports" "${gate[@]}"

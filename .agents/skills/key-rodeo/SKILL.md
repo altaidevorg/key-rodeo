@@ -23,7 +23,7 @@ Prioritize P0 hygiene, then P1 transport, P2 signing and trust, and P3 migration
 
 ## 3. Propose
 
-Present one atomic measure with the files and lines, exact patch or config, client and protocol compatibility, size and MTU impact, reproducible verification commands, and a rollback procedure. Include owners and milestones for legacy isolation. Consult the [standards matrix](references/standards-matrix.md) and [remediation playbooks](references/remediation-playbooks.md).
+Use the scorer’s suggested next finding as a starting point. Confirm its exposure and compatibility, then present one atomic measure with the files and lines, exact patch or config, client and protocol compatibility, size and MTU impact, reproducible verification commands, and a rollback procedure. Include owners and milestones for legacy isolation. Consult the [standards matrix](references/standards-matrix.md) and [remediation playbooks](references/remediation-playbooks.md).
 
 Choose recommendations for the target's protocol, deployed runtime, client versions, data lifetime and policy. Use NIST, IETF/IANA and, for CNSA, applicable NSA guidance for algorithm and protocol status. Use vendor release notes, support schedules and advisories for implementation and patch status. Confirm features against the actual linked provider and peer support. Recommend the newest supported patch on a compatible production branch and give the sources and verification date. Mark draft or vendor-specific options as pilots with interoperability and policy checks. When offline, use the dated reference, label current release and advisory status as unverified, and record what requires a fresh check before deployment.
 
@@ -37,7 +37,7 @@ Record approval with `pqc_score.py --target TARGET --approve ID` when applicable
 
 For deferral, use `--defer ID --reason TEXT`. For deployed and verified containment, use `--contain ID --reason CONTROL_AND_EVIDENCE --owner OWNER --due YYYY-MM-DD`. Keep secrets out of these fields. Use `--reopen ID` if the evidence or exception changes. An unapplied proposal stays open.
 
-After rescanning, use [runtime evidence](references/runtime-evidence.md) to record the actual tests against this scan. Import the reviewed receipt with `--evidence RECEIPT.json`. Check pending verification targets in `state.json` and record coverage limits and the actual test environment.
+After rescanning and scoring, use [pqc_verify.py](scripts/pqc_verify.py) for a named and authorized TLS endpoint. Check the effective config for the deployed build and pass the attestation only after reviewing it. Follow [runtime evidence](references/runtime-evidence.md) for SSH and application checks. Import the reviewed receipt with `--evidence RECEIPT.json`, then run [pqc_report.py](scripts/pqc_report.py) with the same target and report directory. Failed TLS checks produce a failure receipt and exit 2. If the approved patch caused the failure, record the result before rolling back that patch and checking service recovery.
 
 ## 5. Loop or close
 

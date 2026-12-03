@@ -11,7 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 SCRIPTS = ROOT / ".agents" / "skills" / "key-rodeo" / "scripts"
-COMMANDS = {"scan": "pqc_scan.py", "score": "pqc_score.py"}
+COMMANDS = {"scan": "pqc_scan.py", "score": "pqc_score.py",
+            "verify": "pqc_verify.py", "report": "pqc_report.py"}
 FIXTURE = ROOT / "tests" / "fixtures" / "legacy-demo-app"
 
 
@@ -56,10 +57,13 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] in COMMANDS:
         script = SCRIPTS / COMMANDS[sys.argv[1]]
         os.execv(sys.executable, [sys.executable, "-B", str(script), *sys.argv[2:]])
+    if len(sys.argv) > 1 and sys.argv[1] == "tls-pilot":
+        pilot = ROOT / "examples/tls-pilot/run.py"
+        os.execv(sys.executable, [sys.executable, "-B", str(pilot), *sys.argv[2:]])
     parser = argparse.ArgumentParser(
         prog="key-rodeo", description="Inventory legacy cryptography and verify migration progress.",
-        epilog="Run key-rodeo scan --help or key-rodeo score --help for command options.")
-    parser.add_argument("command", nargs="?", choices=("scan", "score", "demo"))
+        epilog="Run key-rodeo COMMAND --help for command options.")
+    parser.add_argument("command", nargs="?", choices=(*COMMANDS, "demo", "tls-pilot"))
     parser.add_argument("--version", action="version", version="Key Rodeo 0.1.0")
     args = parser.parse_args()
     if args.command == "demo":

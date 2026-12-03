@@ -49,6 +49,7 @@ CLASSICAL_SSH = re.compile(r"(?:curve25519-sha256(?:@libssh\.org)?|curve448-sha5
 WEAK_SSH = re.compile(r"diffie-hellman-(?:group1|group14|group-exchange)-sha1")
 PQC_SIGNATURE = re.compile(r"(?i)\b(?:ML[-_]?DSA[-_ ]?(?:44|65|87)|SLH[-_]?DSA[-\w]+)\b")
 CODE_TOKENS = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?P<comment>\#|//|/\*)""")
+PGP_PRIVATE_HEADER = re.compile(rb"(?m)^[ \t]*-----BEGIN PGP PRIVATE KEY BLOCK-----[ \t]*\r?$")
 ADAPTER_SECRET = re.compile(rb"(?im)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|"
                             rb"^\s*kind\s*:\s*Secret(?:\s|$)|"
                             rb"""(?:^|[\s{,])["']?(?:password|passwd|client[_-]?secret|api[_-]?key|access[_-]?token|private[_-]?key)["']?\s*[:=]""")
@@ -405,8 +406,10 @@ class LocalScan:
                     self.coverage[reason] += 1
                 continue
             marker = PRIVATE_HEADER.search(data)
-            if b"-----BEGIN PGP PRIVATE KEY BLOCK-----" in data:
-                self.add("private-key", rel, 1, anchor="pgp-private-key")
+            pgp_header = PGP_PRIVATE_HEADER.search(data)
+            if pgp_header:
+                self.add("private-key", rel, 1 + data.count(b"\n", 0, pgp_header.start()),
+                         anchor="pgp-private-key")
             if layer == "artifact" or marker:
                 self.inspect_artifacts(data, suffix, rel, layer, marker)
             if layer in {"code", "config", "dependency"} and b"\x00" not in data:
