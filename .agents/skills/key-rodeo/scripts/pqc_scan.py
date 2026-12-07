@@ -270,8 +270,10 @@ class LocalScan:
         instances, gaps = npm_inventory(content)
         if gaps:
             self.notes.append(f"{rel}: {gaps} npm lockfile or package entries could not be resolved.")
-        rule = next(pattern for identity, pattern, _, _ in self.patterns["dependency"]
-                    if identity == "legacy-crypto-dependency")
+        rule = next((pattern for identity, pattern, _, _ in self.patterns["dependency"]
+                     if identity == "legacy-crypto-dependency"), None)
+        if rule is None:
+            return
         for path, name, version, number, declarations in instances:
             if not rule.search(f"{json.dumps(name)}: {json.dumps(version)}"):
                 continue

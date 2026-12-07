@@ -124,6 +124,24 @@ class PQCShieldTests(unittest.TestCase):
         self.assertTrue(any(hit["file"] == "package.json" and hit["rule_id"] == "legacy-crypto-dependency"
                             for hit in report["findings"]))
 
+    def test_npm_scan_without_legacy_dependency_rule(self):
+        skill = self.work / "skill"
+        shutil.copytree(SCRIPTS.parent, skill)
+        rules = skill / "resources/pqc-patterns.json"
+        catalog = json.loads(rules.read_text())
+        catalog["rules"] = [rule for rule in catalog["rules"]
+                            if rule["rule_id"] != "legacy-crypto-dependency"]
+        rules.write_text(json.dumps(catalog))
+        self.write("package-lock.json", json.dumps({
+            "lockfileVersion": 3,
+            "packages": {"node_modules/jsonwebtoken": {"version": "8.5.1"}},
+        }))
+        self.invoke(skill / "scripts/pqc_scan.py", "--engines", "builtin")
+        report = self.report("findings.json")
+        self.assertGreater(report["coverage"]["dependency"], 0)
+        self.assertFalse(any(hit["rule_id"] == "legacy-crypto-dependency"
+                             for hit in report["findings"]))
+
     def test_workflow_signal_recognizes_action_and_gate_invocations(self):
         cases = (
             ('- uses: altaidevorg/key-rodeo/.github/actions/pqc-gate@v0.2.1', True),
