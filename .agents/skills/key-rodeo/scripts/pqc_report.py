@@ -5,7 +5,8 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from pqc_common import atomic_write, deduplicate, read_baseline, read_json, reject_symlinks, report_lock, report_paths
-from pqc_score import covered_files, finding_context, next_candidate, render_cell, render_table, update_records
+from pqc_score import (baseline_closures, finding_context, next_candidate, render_cell, render_table,
+                       verification_targets)
 
 MANAGED_FILES = {".lock", "findings.json", "state.json", "cbom.json", "POAM.md", "receipt.json", "results.sarif"}
 
@@ -32,18 +33,12 @@ def flag(value):
 
 
 def baseline_changes(state, inventory, baseline):
-    history = baseline["score_history"]
-    if not history:
-        raise ValueError("Score the reviewed baseline before comparing it.")
+    closures = baseline_closures(inventory, deduplicate(inventory["findings"]), baseline,
+                                 state["full_remediation_blockers"]["coverage"])
     previous = baseline["records"]
-    before = dict(history[-1], findings_remaining=sum(hit["status"] != "resolved" for hit in previous.values()))
-    # Use the scorer's evidence-reconciliation rules across checkouts.
-    records = update_records(inventory, deduplicate(inventory["findings"]), previous, same_scan=False)
-    resolved = sorted(identity for identity, hit in previous.items() if hit["status"] != "resolved"
-                      and records[identity]["status"] == "resolved")
-    if not covered_files(inventory) or state["full_remediation_blockers"]["coverage"]:
-        resolved = []
-    return before, records, resolved
+    before = dict(baseline["score_history"][-1],
+                  findings_remaining=sum(hit["status"] != "resolved" for hit in previous.values()))
+    return before, closures
 
 
 def comparison(state, inventory=None, baseline=None):
@@ -56,25 +51,41 @@ def comparison(state, inventory=None, baseline=None):
     records = state.get("records", {})
     resolved = current.get("resolved_ids")
     if baseline is not None:
-        before, records, resolved = baseline_changes(state, inventory, baseline)
+        before, closures = baseline_changes(state, inventory, baseline)
+        records = {**records, **closures}
+        resolved = sorted(closures)
+        # Older callers can still compare without first passing the baseline to score.
+        targets = {item["id"]: item for item in state["verification_targets"]}
+        targets.update((item["id"], item) for item in verification_targets(inventory, records))
+        state = dict(state, verification_targets=list(targets.values()))
+        checks = (state.get("runtime_evidence") or {}).get("checks", {})
+        blockers = dict(blockers, verification=[identity for identity in targets
+                                                if not checks.get(identity, {}).get("passed")])
     table = render_table([
         ("Metric", "Before" if baseline is None else "Reviewed baseline", "After"), ("---", "---", "---"),
         ("Readiness score", before.get("score", "—"), current["score"]),
         ("Findings remaining", before.get("findings_remaining", "—"), sum(blockers["findings"].values())),
     ])
-    lines = ["# Key Rodeo · Before / after", "", table, "", "## Findings closed by the latest scan", ""]
+    lines = ["# Key Rodeo · Before / after", "", table, "", "## Static findings resolved by the latest scan", ""]
     if resolved:
-        closed_rows = [("ID", "Finding", "Source"), ("---", "---", "---")]
+        results = {row[0]: row[2] for row in runtime_rows(state)}
+        by_file = {}
+        for target in state["verification_targets"]:
+            by_file.setdefault(target["file"], []).append(results[target["id"]])
+        closed_rows = [("ID", "Finding", "Source", "Runtime"), ("---", "---", "---", "---")]
         for identity in resolved[:12]:
             hit = records.get(identity)
             if hit is None:
-                closed_rows.append((identity, "Stored record unavailable", "—"))
+                closed_rows.append((identity, "Stored record unavailable", "—", "—"))
             else:
-                closed_rows.append((identity, hit["rule_id"], f"{hit['file']}:{hit['line']}"))
+                statuses = by_file.get(hit["file"], [])
+                result = ("failed" if "fail" in statuses else "pending" if "pending" in statuses
+                          else "passed" if statuses else "—")
+                closed_rows.append((identity, hit["rule_id"], f"{hit['file']}:{hit['line']}", result))
         lines.append(render_table(closed_rows))
         if len(resolved) > 12:
             lines.append(f"\n{len(resolved) - 12} additional closures beyond this summary.")
-    elif baseline is not None and (not covered_files(inventory) or blockers["coverage"]):
+    elif baseline is not None and blockers["coverage"]:
         lines.append("Coverage gaps prevent confirming closures against the reviewed baseline.")
     else:
         lines.append("No closures in this scan." if resolved is not None else "Older state has no closure history.")

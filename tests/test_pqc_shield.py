@@ -141,6 +141,68 @@ class PQCShieldTests(unittest.TestCase):
         self.assertIn("Coverage gaps prevent confirming closures", incomplete)
         self.assertNotIn("| tls-rsa-key-transport |", incomplete)
 
+    def test_baseline_closure_uses_same_application_check_and_persists_it(self):
+        shutil.rmtree(self.target)
+        self.target.mkdir()
+        self.write("app.py", "import hashlib\nresult = hashlib.md5(data)\n")
+        self.scan("--engines", "builtin")
+        initial = self.score()
+        baseline = self.work / "baseline.json"
+        shutil.copyfile(self.output / "state.json", baseline)
+
+        self.write("app.py", "import hashlib\nresult = hashlib.sha256(data)\n")
+        self.scan("--engines", "builtin")
+        local = self.score()
+        head = self.work / "head"
+        self.scan("--engines", "builtin", output=head)
+        pr = self.score("--gate", "--baseline", str(baseline), output=head)
+        self.assertEqual(pr["verification_targets"], local["verification_targets"])
+        self.assertEqual(len(pr["verification_targets"]), 1)
+        identity = pr["verification_targets"][0]["id"]
+        self.assertEqual(pr["full_remediation_blockers"]["verification"], [identity])
+        self.assertIsNone(pr["runtime_evidence"])
+        self.assertTrue(set(initial["records"]).isdisjoint(pr["records"]))
+
+        failed = self.score("--require-closure", output=head, code=3)
+        self.assertEqual(failed["verification_targets"], pr["verification_targets"])
+        summary = self.invoke("pqc_report.py", "--baseline", str(baseline), output=head).stdout
+        self.assertIn("| weak-md5 | app.py:2 | pending |", summary)
+        receipt = head / "receipt.json"
+        self.invoke("pqc_verify.py", "--kind", "change", "--target-id", identity,
+                    "--environment", "local", "--build", "fixture", "--reference", "syntax check",
+                    "--test-command", "python3", "-B", "-c",
+                    "import ast; ast.parse(open('app.py').read())", output=head)
+        closed = self.score("--require-closure", "--append-evidence", str(receipt), output=head)
+        self.assertEqual(closed["full_remediation_blockers"]["verification"], [])
+        summary = self.invoke("pqc_report.py", "--baseline", str(baseline), output=head).stdout
+        self.assertIn("| weak-md5 | app.py:2 | passed |", summary)
+        self.scan("--engines", "builtin", output=head)
+        self.score("--baseline", str(baseline), "--append-evidence", str(receipt), output=head, code=1)
+        self.score("--require-closure", output=head, code=3)
+
+    def test_closure_gate_blocks_tls_and_incomplete_artifact_coverage(self):
+        shutil.rmtree(self.target)
+        self.target.mkdir()
+        self.scan("--engines", "builtin")
+        self.score("--gate", "--require-closure", code=1)
+        self.write("nginx.conf", MODERN_NGINX)
+        self.scan("--engines", "builtin")
+        pending = self.score("--gate", "--target-score", "100")
+        self.assertEqual(pending["score_history"][-1]["score"], 100)
+        self.score("--gate", "--require-closure", code=3)
+
+        (self.target / "nginx.conf").unlink()
+        self.write("unparsed.der", "Not a DER certificate")
+        self.scan("--engines", "builtin")
+        opaque = self.score("--gate", "--target-score", "85")
+        self.assertEqual(opaque["stop_reason"], "continue")
+        self.assertEqual(opaque["full_remediation_blockers"]["coverage"]["unparsed_artifacts"], 1)
+        self.score("--require-closure", code=3)
+        self.write("app.py", "import hashlib\nresult = hashlib.md5(data)\n")
+        self.scan("--engines", "builtin")
+        self.score("--gate", "--require-closure", code=2)
+
+
     def test_resume_keeps_scans_read_only_and_prioritizes_non_fixture_candidates(self):
         self.write("a/tests/fixtures/legacy.py", (self.target / "app.py").read_text())
         report = self.scan("--engines", "builtin")

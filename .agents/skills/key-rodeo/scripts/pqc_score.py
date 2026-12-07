@@ -194,7 +194,7 @@ def score_breakdown(report, records):
     }
 
 
-def exit_reason(records, score, target, iteration, maximum, report, blockers):
+def exit_reason(records, score, target, iteration, maximum, blockers):
     active = [hit for hit in records.values() if hit["status"] != "resolved"]
     if target == 100:
         if score == 100 and not any(blockers.values()):
@@ -205,10 +205,8 @@ def exit_reason(records, score, target, iteration, maximum, report, blockers):
             for hit in active
         ):
             return "decisions-recorded"
-        considered = covered_files(report)
-        incomplete = any(report["coverage"].get(key) for key in SCAN_GAPS)
         critical = any(hit["severity"] in {"P0", "P1"} and hit["status"] != "contained" for hit in active)
-        if considered and not incomplete and not critical and score >= target and not blockers["verification"]:
+        if not blockers["coverage"] and not critical and score >= target and not blockers["verification"]:
             return "target-reached"
     if iteration >= maximum:
         return "iteration-limit"
@@ -227,6 +225,17 @@ def full_remediation_blockers(report, breakdown):
     if not covered_files(report):
         coverage["no_eligible_files"] = True
     return {"findings": breakdown["findings_by_unresolved_status"], "coverage": coverage}
+
+
+def baseline_closures(report, findings, baseline, coverage_gaps):
+    if not baseline["score_history"]:
+        raise ValueError("Score the reviewed baseline before comparing it.")
+    if coverage_gaps:
+        return {}
+    previous = baseline["records"]
+    reconciled = update_records(report, findings, previous, same_scan=False)
+    return {identity: reconciled[identity] for identity, hit in previous.items()
+            if hit["status"] != "resolved" and reconciled[identity]["status"] == "resolved"}
 
 
 def verification_targets(report, records):
@@ -391,6 +400,7 @@ def score(args):
         history = state["score_history"]
         same_scan = bool(history) and history[-1]["scan_id"] == report["scan_id"]
         hits = deduplicate(report["findings"])
+        reference = read_baseline(args.baseline, report["profile"]) if args.baseline else None
         records = update_records(report, hits, state["records"], same_scan)
         apply_decision(args, records)
         breakdown = score_breakdown(report, records)
@@ -400,7 +410,11 @@ def score(args):
                            base - breakdown["penalty_points"] + breakdown["bonus_points"]))
         if blockers["findings"] or blockers["coverage"]:
             value = min(value, 99)
-        targets = list(verification_targets(report, records))
+        closures = {identity: hit for identity, hit in state.get("baseline_closures", {}).items()
+                    if identity not in records}
+        if reference is not None:
+            closures.update(baseline_closures(report, hits, reference, blockers["coverage"]))
+        targets = list(verification_targets(report, {**closures, **records}))
         evidence = runtime_evidence(args, report, state, targets)
         verified = evidence["checks"] if evidence else {}
         blockers["verification"] = [item["id"] for item in targets if
@@ -418,9 +432,9 @@ def score(args):
                         "findings_remaining": sum(blockers["findings"].values())})
         state.update(records=records, score_breakdown=breakdown, target_score=target_score,
                      max_iterations=args.max_iterations, full_remediation_blockers=blockers,
-                     verification_targets=targets, runtime_evidence=evidence,
+                     verification_targets=targets, runtime_evidence=evidence, baseline_closures=closures,
                      stop_reason=exit_reason(records, value, target_score, state["iteration"],
-                                             args.max_iterations, report, blockers))
+                                             args.max_iterations, blockers))
 
         write_json(output / "cbom.json", cbom(report, hits))
         if args.sarif:
@@ -434,8 +448,7 @@ def score(args):
                 print("PQC gate failed: no eligible files or incomplete local file coverage.")
                 return 1
             baseline = set()
-            if args.baseline:
-                reference = read_baseline(args.baseline, report["profile"])
+            if reference is not None:
                 baseline = {hit["id"] for hit in reference["records"].values()
                             if hit.get("identity_key") and not hit.get("identity_ambiguous")
                             and hit.get("scan_evidence") != "absent" and not decision_expired(hit)
@@ -449,6 +462,11 @@ def score(args):
             if active:
                 print(f"PQC gate failed: {len(active)} in-scope P0/P1 findings.")
                 return 2
+        if args.require_closure and (value != 100 or any(blockers.values())):
+            print("PQC closure check failed: review remaining findings, coverage and verification.")
+            if blockers["verification"]:
+                print("Pending or failed verification targets: " + ", ".join(blockers["verification"]))
+            return 3
     return 0
 
 
@@ -467,7 +485,9 @@ def main():
     parser.add_argument("--owner")
     parser.add_argument("--due", metavar="YYYY-MM-DD")
     parser.add_argument("--gate", action="store_true", help="Exit 2 on an outstanding P0/P1.")
-    parser.add_argument("--baseline", help="Reviewed state.json to compare with --gate.")
+    parser.add_argument("--require-closure", action="store_true",
+                        help="Exit 3 unless the score is 100 and all remediation blockers are cleared.")
+    parser.add_argument("--baseline", help="Reviewed state.json for comparison and optional gating.")
     parser.add_argument("--sarif", action="store_true", help="Write results.sarif for the current inventory.")
     evidence = parser.add_mutually_exclusive_group()
     evidence.add_argument("--evidence", help="Replace reviewed runtime evidence for the current scan.")
@@ -475,8 +495,6 @@ def main():
     args = parser.parse_args()
     if (args.target_score is not None and not 0 <= args.target_score <= 100) or args.max_iterations < 1:
         parser.error("Target score must be 0–100 and max iterations must be at least 1.")
-    if args.baseline and not args.gate:
-        parser.error("--baseline requires --gate.")
     args.decision = next(((getattr(args, status), status) for status in
                           ("approved", "deferred", "contained", "open") if getattr(args, status)), None)
     try:

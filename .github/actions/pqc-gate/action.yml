@@ -17,6 +17,9 @@ inputs:
     description: Give parallel invocations distinct artifact names.
     default: key-rodeo
 outputs:
+  reports-dir:
+    description: Report directory for follow-up verification in this job.
+    value: ${{ steps.inventory.outputs.reports-dir }}
   sarif-file:
     description: Path to the SARIF file for this inventory.
     value: ${{ steps.inventory.outputs.sarif-file }}
@@ -61,6 +64,7 @@ runs:
           --output-dir "$reports" --markdown-out "$reports/comparison.md" "${baseline[@]}" >/dev/null
         cat "$reports/comparison.md" >> "$GITHUB_STEP_SUMMARY"
         {
+          printf 'reports-dir=%s\n' "$reports"
           printf 'sarif-file=%s/results.sarif\n' "$reports"
           printf 'cbom-file=%s/cbom.json\n' "$reports"
           printf 'poam-file=%s/POAM.md\n' "$reports"
