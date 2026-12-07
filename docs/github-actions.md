@@ -75,3 +75,7 @@ Check out the reviewed Key Rodeo revision and place its checkout at
 `$RUNNER_TEMP/key-rodeo` for this example. Do not rescan between the action,
 verification and scoring. A new scan needs its own evidence. The closure check
 exits 3 when any remediation requirement remains open.
+
+When using both `--gate` and `--require-closure`, the PR gate runs first.
+Its existing exit codes stay in effect. Exit 3 means the PR gate passed,
+but a full-closure requirement remains open.

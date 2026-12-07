@@ -183,11 +183,13 @@ class PQCShieldTests(unittest.TestCase):
     def test_closure_gate_blocks_tls_and_incomplete_artifact_coverage(self):
         shutil.rmtree(self.target)
         self.target.mkdir()
+        self.scan("--engines", "builtin")
+        self.score("--gate", "--require-closure", code=1)
         self.write("nginx.conf", MODERN_NGINX)
         self.scan("--engines", "builtin")
         pending = self.score("--gate", "--target-score", "100")
         self.assertEqual(pending["score_history"][-1]["score"], 100)
-        self.score("--require-closure", code=3)
+        self.score("--gate", "--require-closure", code=3)
 
         (self.target / "nginx.conf").unlink()
         self.write("unparsed.der", "Not a DER certificate")
@@ -196,6 +198,10 @@ class PQCShieldTests(unittest.TestCase):
         self.assertEqual(opaque["stop_reason"], "continue")
         self.assertEqual(opaque["full_remediation_blockers"]["coverage"]["unparsed_artifacts"], 1)
         self.score("--require-closure", code=3)
+        self.write("app.py", "import hashlib\nresult = hashlib.md5(data)\n")
+        self.scan("--engines", "builtin")
+        self.score("--gate", "--require-closure", code=2)
+
 
     def test_resume_keeps_scans_read_only_and_prioritizes_non_fixture_candidates(self):
         self.write("a/tests/fixtures/legacy.py", (self.target / "app.py").read_text())

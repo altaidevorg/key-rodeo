@@ -442,11 +442,6 @@ def score(args):
         atomic_write(output / "POAM.md", build_poam(records))
         write_json(state_file, state)
         show_summary(state, records, report, output)
-        if args.require_closure and (value != 100 or any(blockers.values())):
-            print("PQC closure check failed: review remaining findings, coverage and verification.")
-            if blockers["verification"]:
-                print("Pending or failed verification targets: " + ", ".join(blockers["verification"]))
-            return 3
         if args.gate:
             if not covered_files(report) or any(report["coverage"].get(key) for key in
                                                  (*SCAN_GAPS, "requested_adapter_gaps")):
@@ -467,6 +462,11 @@ def score(args):
             if active:
                 print(f"PQC gate failed: {len(active)} in-scope P0/P1 findings.")
                 return 2
+        if args.require_closure and (value != 100 or any(blockers.values())):
+            print("PQC closure check failed: review remaining findings, coverage and verification.")
+            if blockers["verification"]:
+                print("Pending or failed verification targets: " + ", ".join(blockers["verification"]))
+            return 3
     return 0
 
 
