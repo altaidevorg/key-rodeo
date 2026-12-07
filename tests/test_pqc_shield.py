@@ -89,6 +89,76 @@ class PQCShieldTests(unittest.TestCase):
         pgp = [(hit["file"], hit["line"]) for hit in report["findings"] if hit["rule_id"] == "private-key"]
         self.assertEqual(pgp, [("sample.asc", 2)])
 
+    def test_npm_lockfiles_report_resolved_versions_and_dependency_relationship(self):
+        self.write("package.json", json.dumps({"dependencies": {"jsonwebtoken": "^8.0.0"}}))
+        self.write("packages/worker/package.json",
+                   json.dumps({"dependencies": {"jsonwebtoken": "^7.0.0"}}))
+        packages = {
+            "": {"dependencies": {"jsonwebtoken": "^8.0.0"}},
+            "node_modules/wrapper": {"version": "1.0.0"},
+            "node_modules/wrapper/node_modules/jsonwebtoken": {"version": "6.0.0"},
+            "node_modules/jsonwebtoken": {"version": "8.5.1"},
+            "packages/worker": {"dependencies": {"jsonwebtoken": "^7.0.0"}},
+            "packages/worker/node_modules/jsonwebtoken": {"version": "7.1.0"},
+            "node_modules/worker": {"link": True, "resolved": "packages/worker"},
+            "node_modules/unknown": {},
+        }
+        for version in (2, 3):
+            with self.subTest(lockfile_version=version):
+                self.write("package-lock.json", json.dumps(
+                    {"lockfileVersion": version, "packages": packages}, indent=2))
+                report = self.scan("--engines", "builtin")
+                dependencies = [hit for hit in report["findings"]
+                                if hit["rule_id"] == "legacy-crypto-dependency"]
+                self.assertEqual(len(dependencies), 3)
+                self.assertTrue(all(hit["file"] == "package-lock.json" and hit["line"] > 1
+                                    for hit in dependencies))
+                self.assertEqual({hit["dependency"]["version"]: hit["dependency"]["relationship"]
+                                  for hit in dependencies},
+                                 {"8.5.1": "direct", "7.1.0": "direct", "6.0.0": "transitive"})
+                self.assertTrue(any("2 npm lockfile or package entries" in note
+                                    for note in report["notes"]))
+        self.write("package-lock.json", "{invalid")
+        report = self.scan("--engines", "builtin")
+        self.assertTrue(any("package-lock.json:" in note for note in report["notes"]))
+        self.assertTrue(any(hit["file"] == "package.json" and hit["rule_id"] == "legacy-crypto-dependency"
+                            for hit in report["findings"]))
+
+    def test_npm_scan_without_legacy_dependency_rule(self):
+        skill = self.work / "skill"
+        shutil.copytree(SCRIPTS.parent, skill)
+        rules = skill / "resources/pqc-patterns.json"
+        catalog = json.loads(rules.read_text())
+        catalog["rules"] = [rule for rule in catalog["rules"]
+                            if rule["rule_id"] != "legacy-crypto-dependency"]
+        rules.write_text(json.dumps(catalog))
+        self.write("package-lock.json", json.dumps({
+            "lockfileVersion": 3,
+            "packages": {"node_modules/jsonwebtoken": {"version": "8.5.1"}},
+        }))
+        self.invoke(skill / "scripts/pqc_scan.py", "--engines", "builtin")
+        report = self.report("findings.json")
+        self.assertGreater(report["coverage"]["dependency"], 0)
+        self.assertFalse(any(hit["rule_id"] == "legacy-crypto-dependency"
+                             for hit in report["findings"]))
+
+    def test_workflow_signal_recognizes_action_and_gate_invocations(self):
+        cases = (
+            ('- uses: altaidevorg/key-rodeo/.github/actions/pqc-gate@v0.2.1', True),
+            ('- run: ./key-rodeo score --target . --gate', True),
+            ('- run: |\n    python3 scripts/pqc_score.py --gate', True),
+            ('# - uses: altaidevorg/key-rodeo/.github/actions/pqc-gate@v0.2.1', False),
+            ('- run: echo "./key-rodeo score --gate"', False),
+            ('- run: ./key-rodeo score --gate-disabled', False),
+        )
+        for workflow, detected in cases:
+            with self.subTest(workflow=workflow):
+                source = "jobs:\n  inventory:\n    steps:\n"
+                source += "\n".join("      " + line for line in workflow.splitlines())
+                self.write(".github/workflows/pqc.yml", source + "\n")
+                report = self.scan("--engines", "builtin")
+                self.assertEqual("ci-gate-configured" in report["signals"], detected)
+
     def test_sarif_tracks_current_findings_and_preserves_identity_after_line_shift(self):
         name = "feature code/legacy#digest.py"
         self.write(name, (self.target / "app.py").read_text())

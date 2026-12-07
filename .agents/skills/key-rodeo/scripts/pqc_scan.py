@@ -2,6 +2,7 @@
 """Inventory post-quantum migration evidence in a local directory."""
 import argparse
 import ast
+import json
 import os
 import re
 import stat
@@ -16,6 +17,7 @@ from pqc_adapters import collect
 from pqc_artifacts import (ARTIFACT_SUFFIXES, OPAQUE_SUFFIXES, PRIVATE_HEADER, ArtifactReader)
 from pqc_common import (EXCLUDED, PROFILES, deduplicate, finding, line_identity, now, read_json,
                         report_lock, report_paths, trusted_executable, write_json)
+from pqc_npm import inventory as npm_inventory
 
 MAX_FILE = 2 * 1024 * 1024
 CODE = {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".kt",
@@ -64,6 +66,18 @@ LEGACY_MANIFEST = {
     "build.gradle.kts": r"\b(?:bcprov-jdk15on|bcpkix-jdk15on):1\.[0-6]\d\b",
     "composer.json": r'"(?:firebase/php-jwt|phpseclib/phpseclib)"\s*:\s*"[~^]?[0-2]\.',
 }
+
+
+GATE_ACTION = re.compile(
+    r"(?m)^[ \t]*(?:-\s+)?uses:[ \t]*['\"]?"
+    r"altaidevorg/key-rodeo/\.github/actions/pqc-gate@[^\s#'\"]+"
+)
+GATE_COMMAND = re.compile(
+    r"(?m)^[ \t]*(?:(?:-\s+)?run:[ \t]*)?['\"]?"
+    r"(?:\./key-rodeo\s+score|(?:python3?\s+)?(?:[^\s]+/)?pqc_score\.py)"
+    r"[ \t]+[^#\n]*?(?<!\S)--gate(?=\s|['\"]|$)"
+)
+NPM_DECLARATION = re.compile(r"""["']([^"']+)["']\s*:\s*["']""")
 
 
 def line_number(content, offset):
@@ -233,6 +247,9 @@ class LocalScan:
         self.findings, self.assets = [], []
         self.signals, self.coverage, self.files = set(), Counter(), {}
         self.verification_targets = []
+        self.npm_declarations = {}
+        self.npm_resolved = set()
+        self.notes = []
         self.source_lines = []
         self.source_scopes = {}
         self.occurrences = Counter()
@@ -247,9 +264,31 @@ class LocalScan:
                       self.occurrences[key], algorithm=algorithm)
         hit["identity_context_missing"] = identity is None
         self.findings.append(hit)
+        return hit
+
+    def inspect_npm_lock(self, content, rel):
+        instances, gaps = npm_inventory(content)
+        if gaps:
+            self.notes.append(f"{rel}: {gaps} npm lockfile or package entries could not be resolved.")
+        rule = next((pattern for identity, pattern, _, _ in self.patterns["dependency"]
+                     if identity == "legacy-crypto-dependency"), None)
+        if rule is None:
+            return
+        for path, name, version, number, declarations in instances:
+            if not rule.search(f"{json.dumps(name)}: {json.dumps(version)}"):
+                continue
+            hit = self.add("legacy-crypto-dependency", rel, number, anchor=(path, name, version))
+            hit["dependency"] = {"name": name, "version": version, "path": path,
+                                 "relationship": "direct" if declarations else "transitive"}
+            for project, declared in declarations:
+                manifest = (Path(rel).parent / project / "package.json").as_posix()
+                self.npm_resolved.add((manifest, declared))
 
     def inspect_text(self, content, rel, layer):
+        filename = Path(rel).name.lower()
         suffix = Path(rel).suffix.lower()
+        if filename == "package-lock.json":
+            self.inspect_npm_lock(content, rel)
         ordinary = content.splitlines()
         lines = list(code_lines(ordinary, suffix)) if layer == "code" else ordinary
         self.source_lines = lines
@@ -275,8 +314,16 @@ class LocalScan:
                 for rule, pattern, context, exclude in self.patterns[current]:
                     if context and not context.search(line) or exclude and exclude.search(line):
                         continue
-                    if pattern.search(line):
-                        self.add(rule, rel, number)
+                    match = pattern.search(line)
+                    if not match:
+                        continue
+                    if rule == "legacy-crypto-dependency" and filename == "package-lock.json":
+                        continue
+                    hit = self.add(rule, rel, number)
+                    if rule == "legacy-crypto-dependency" and filename == "package.json":
+                        declaration = NPM_DECLARATION.match(match[0])
+                        if declaration:
+                            self.npm_declarations[hit["id"]] = (rel, declaration[1])
             signature_context = re.search(
                 r"(?i)\b(?:sign\w*|verify\w*|signature\w*|keygen|generate\w*|algorithm|alg)\b", line)
             match = PQC_SIGNATURE.search(line) if layer in {"code", "config"} and signature_context else None
@@ -294,8 +341,9 @@ class LocalScan:
                 position = line_number(content, match.start())
                 if not lines[position - 1].lstrip().startswith(("#", "//", "<!--")):
                     self.add("legacy-crypto-dependency", rel, position)
-        if rel.startswith(".github/workflows/") and ("pqc_score.py --" in content
-                and re.search(r"(?m)^[^#\n]*--gate\b", content)):
+        if rel.startswith(".github/workflows/") and suffix in {".yml", ".yaml"} and (
+            GATE_ACTION.search(content) or GATE_COMMAND.search(content)
+        ):
             self.signals.add("ci-gate-configured")
 
     def inspect_transport(self, content, lines, rel):
@@ -430,6 +478,8 @@ class LocalScan:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(data)
                 self.files[rel] = layer
+        self.findings = [hit for hit in self.findings
+                         if self.npm_declarations.get(hit["id"]) not in self.npm_resolved]
 
 
 def scan(args):
@@ -476,7 +526,7 @@ def scan(args):
         report = {
             "schema_version": "1.0", "scan_id": str(uuid4()), "scan_timestamp": now(),
             "target_dir": str(target), "profile": args.profile, "engines_used": engines + external,
-            "coverage": dict(local.coverage), "notes": notes, "signals": sorted(local.signals),
+            "coverage": dict(local.coverage), "notes": local.notes + notes, "signals": sorted(local.signals),
             "verification_targets": local.verification_targets,
             "findings": sorted(hits, key=lambda hit:
                                (hit["severity"], hit["file"], hit["line"], hit["rule_id"])),
@@ -490,7 +540,7 @@ def scan(args):
         write_json(previous, report)
     print(f"{len(report['findings'])} findings | {', '.join(report['engines_used'])}")
     print(f"Findings saved to {output / 'findings.json'}")
-    for note in notes:
+    for note in report["notes"]:
         print(f"Note: {note}")
 
 
