@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pqc_common import (atomic_write, deduplicate, evidence_time, now, read_baseline, read_json, report_lock, report_paths,
                         stable_hash, write_json)
+from pqc_patch import approval_metadata
 from pqc_sarif import sarif
 
 WEIGHTS = {"P0": 15, "P1": 10, "P2": 5, "P3": 2}
@@ -139,7 +140,7 @@ def update_records(report, findings, prior, same_scan):
     return records
 
 
-def apply_decision(args, records):
+def apply_decision(args, records, target):
     if not args.decision:
         return
     identifier, status = args.decision
@@ -159,6 +160,8 @@ def apply_decision(args, records):
     else:
         hit["status"] = status
         hit["decision"] = {"reason": args.reason or "Approved for one proposed change", "at": now()}
+        if args.patch_file:
+            hit["decision"]["patch"] = approval_metadata(target, args.patch_file)
         if args.owner:
             hit["decision"]["owner"] = args.owner
         if args.due:
@@ -402,7 +405,7 @@ def score(args):
         hits = deduplicate(report["findings"])
         reference = read_baseline(args.baseline, report["profile"]) if args.baseline else None
         records = update_records(report, hits, state["records"], same_scan)
-        apply_decision(args, records)
+        apply_decision(args, records, target)
         breakdown = score_breakdown(report, records)
         blockers = full_remediation_blockers(report, breakdown)
         base = breakdown["base_points"]
@@ -481,6 +484,7 @@ def main():
     for flag, status in (("--approve", "approved"), ("--defer", "deferred"),
                          ("--contain", "contained"), ("--reopen", "open")):
         decisions.add_argument(flag, metavar="ID", dest=status)
+    parser.add_argument("--patch-file", help="Reviewed Git patch to bind to --approve.")
     parser.add_argument("--reason")
     parser.add_argument("--owner")
     parser.add_argument("--due", metavar="YYYY-MM-DD")
@@ -495,6 +499,8 @@ def main():
     args = parser.parse_args()
     if (args.target_score is not None and not 0 <= args.target_score <= 100) or args.max_iterations < 1:
         parser.error("Target score must be 0–100 and max iterations must be at least 1.")
+    if args.patch_file and not args.approved:
+        parser.error("--patch-file requires --approve.")
     args.decision = next(((getattr(args, status), status) for status in
                           ("approved", "deferred", "contained", "open") if getattr(args, status)), None)
     try:

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from pqc_common import atomic_write, deduplicate, read_baseline, read_json, reject_symlinks, report_lock, report_paths
+from pqc_patch import approval_status
 from pqc_score import (baseline_closures, finding_context, next_candidate, render_cell, render_table,
                        verification_targets)
 
@@ -108,7 +109,7 @@ def comparison(state, inventory=None, baseline=None):
     return "\n".join(lines) + "\n"
 
 
-def resume_summary(state):
+def resume_summary(state, target, patch_file=None):
     latest = state["score_history"][-1]
     blockers = state["full_remediation_blockers"]
     resolved = latest.get("resolved_ids")
@@ -126,6 +127,9 @@ def resume_summary(state):
     if len(pending) > 4:
         pending_text += f" and {len(pending) - 4} more"
     candidate = next_candidate(state["records"]) if state["stop_reason"] == "continue" else None
+    patch_status = None
+    if patch_file or candidate and candidate["status"] == "approved":
+        patch_status = approval_status(target, candidate, patch_file)
     suspect = "—"
     if candidate:
         suspect = (f"{candidate['id']} · {candidate['severity']} · {candidate['rule_id']} · "
@@ -137,7 +141,8 @@ def resume_summary(state):
     elif blockers["coverage"]:
         next_step = "Review the coverage gaps before drawing a closure conclusion."
     elif candidate and candidate["status"] == "approved":
-        next_step = "Check that the exact intended patch still matches the recorded approval before applying it."
+        next_step = ("Continue with the approved patch." if patch_status.startswith("Patch matches")
+                     else "Check that the exact intended patch still matches the recorded approval before applying it.")
     elif candidate:
         next_step = "Check usage, compatibility and a verification plan before requesting patch approval."
     elif pending:
@@ -155,6 +160,7 @@ def resume_summary(state):
         f"- Coverage gaps: {counts(blockers['coverage'])}",
         f"- Pending or failed verification: {pending_text}",
         f"- Candidate to review: {render_cell(suspect)}",
+        *([f"- Patch approval: {patch_status}"] if patch_status else []),
         f"- Next: {next_step}",
     ]) + "\n"
 
@@ -170,8 +176,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--baseline", help="Compare with a reviewed state.json from the same scope and profile.")
     mode.add_argument("--resume", action="store_true", help="Show the current loop status without changing reports.")
+    parser.add_argument("--patch-file", help="Previously reviewed Git patch to check during resume.")
     parser.add_argument("--markdown-out", help="Also write the Markdown comparison to a file.")
     args = parser.parse_args()
+    if args.patch_file and not args.resume:
+        parser.error("--patch-file requires --resume.")
     if args.resume and args.markdown_out:
         parser.error("--resume prints a read-only summary to stdout")
     try:
@@ -190,7 +199,7 @@ def main():
                     or report["scan_id"] != state["score_history"][-1]["scan_id"]):
                 raise ValueError("Score the current scan in this output directory first.")
             if args.resume:
-                markdown = resume_summary(state)
+                markdown = resume_summary(state, target, args.patch_file)
             else:
                 baseline = read_baseline(args.baseline, state["profile"]) if args.baseline else None
                 markdown = comparison(state, report, baseline)
