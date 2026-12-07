@@ -46,3 +46,32 @@ The SARIF paths are relative to the scan target. Scan the checkout root for Code
 ```
 
 To export locally, add `--sarif` to `./key-rodeo score`. The SARIF file contains the current scan’s findings. The reviewed baseline affects the gate and comparison. [GitHub’s SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)
+
+## Require full closure before a release
+
+Keep the normal PR gate for new P0/P1 findings. A release job can also require a
+static score of 100, complete coverage and passing checks for all current
+verification targets. Collect evidence for the same scan in the same job.
+Review the target IDs and the test commands for the release before running them.
+
+This example assumes one application verification target and an approved test
+suite. For multiple targets, run the relevant check with each `--target-id`.
+Use the same reviewed Key Rodeo revision for the action and the local CLI.
+
+```yaml
+- name: Verify the application change and require closure
+  env:
+    REPORTS: ${{ steps.pqc.outputs.reports-dir }}
+    BUILD: ${{ github.sha }}
+  run: |
+    "$RUNNER_TEMP/key-rodeo/key-rodeo" verify --target . --output-dir "$REPORTS" \
+      --kind change --environment local --build "$BUILD" --reference "Release tests" \
+      --test-command python3 -B -m unittest discover -s tests
+    "$RUNNER_TEMP/key-rodeo/key-rodeo" score --target . --output-dir "$REPORTS" \
+      --append-evidence "$REPORTS/receipt.json" --require-closure
+```
+
+Check out the reviewed Key Rodeo revision and place its checkout at
+`$RUNNER_TEMP/key-rodeo` for this example. Do not rescan between the action,
+verification and scoring. A new scan needs its own evidence. The closure check
+exits 3 when any remediation requirement remains open.

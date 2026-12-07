@@ -89,3 +89,32 @@ jobs:
           assert "new-crypto.py" in locations
           assert "Reviewed baseline" in Path(sys.argv[2]).read_text()
           PYTHON
+
+      - name: Prepare a baseline with an application change
+        run: |
+          source="$RUNNER_TEMP/pqc-release"
+          reports="$RUNNER_TEMP/pqc-release-baseline"
+          mkdir "$source"
+          printf 'import hashlib\nresult = hashlib.md5(data)\n' > "$source/app.py"
+          ./key-rodeo scan --target "$source" --output-dir "$reports" --engines builtin
+          ./key-rodeo score --target "$source" --output-dir "$reports"
+          printf 'import hashlib\nresult = hashlib.sha256(data)\n' > "$source/app.py"
+      - name: Inventory the release candidate
+        id: release
+        uses: ./.github/actions/pqc-gate
+        with:
+          target: ${{ runner.temp }}/pqc-release
+          baseline: ${{ runner.temp }}/pqc-release-baseline/state.json
+      - name: Require verification in the same scan before release
+        env:
+          TARGET: ${{ runner.temp }}/pqc-release
+          REPORTS: ${{ steps.release.outputs.reports-dir }}
+        run: |
+          status=0
+          ./key-rodeo score --target "$TARGET" --output-dir "$REPORTS" --require-closure || status=$?
+          test "$status" = 3
+          ./key-rodeo verify --target "$TARGET" --output-dir "$REPORTS" --kind change \
+            --environment local --build fixture --reference "syntax check" \
+            --test-command python3 -B -c 'import ast; ast.parse(open("app.py").read())'
+          ./key-rodeo score --target "$TARGET" --output-dir "$REPORTS" \
+            --append-evidence "$REPORTS/receipt.json" --require-closure
