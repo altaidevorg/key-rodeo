@@ -1,5 +1,6 @@
 """Unit and command-line acceptance tests using disposable local fixtures."""
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import os
 import shutil
@@ -308,6 +309,40 @@ class PQCShieldTests(unittest.TestCase):
         self.score("--approve", hit["id"])
         after = self.invoke("pqc_report.py", "--resume").stdout
         self.assertIn("exact intended patch still matches the recorded approval", after)
+
+    @unittest.skipUnless(shutil.which("git"), "Git required for patch applicability")
+    def test_resume_verifies_the_exact_approved_patch_without_writing_files(self):
+        shutil.rmtree(self.target)
+        self.target.mkdir()
+        source = "import hashlib\nresult = hashlib.md5(data)\n"
+        self.write("app.py", source)
+        report = self.scan("--engines", "builtin")
+        hit = next(hit for hit in report["findings"] if hit["rule_id"] == "weak-md5")
+        self.score("--target-score", "100")
+        patch = self.work / "approved.patch"
+        text = ("diff --git a/app.py b/app.py\n"
+                "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n"
+                " import hashlib\n-result = hashlib.md5(data)\n"
+                "+result = hashlib.sha256(data)\n")
+        patch.write_text(text)
+        approved = self.score("--approve", hit["id"], "--patch-file", str(patch))
+        self.assertEqual(approved["records"][hit["id"]]["decision"]["patch"],
+                         {"sha256": sha256(patch.read_bytes()).hexdigest(), "paths": ["app.py"]})
+        snapshot = (self.output / "state.json").read_bytes()
+        self.assertNotIn(text.encode(), snapshot)
+
+        def resume():
+            return self.invoke("pqc_report.py", "--resume", "--patch-file", str(patch)).stdout
+
+        self.write("unrelated.txt", "New unrelated content")
+        self.assertIn("Patch matches the recorded approval and applies", resume())
+        self.assertEqual((self.target / "app.py").read_text(), source)
+        patch.write_text(text.replace("sha256", "sha384"))
+        self.assertIn("Patch changed since approval", resume())
+        patch.write_text(text)
+        self.write("app.py", source.replace("md5", "sha512"))
+        self.assertIn("Approved patch no longer applies", resume())
+        self.assertEqual((self.output / "state.json").read_bytes(), snapshot)
 
     def test_builtin_inventory_with_no_external_executables(self):
         report = self.scan("--engines", "auto", env=dict(os.environ, PATH=str(self.work)))

@@ -10,7 +10,7 @@ For private key exposure, coordinate revocation and rotation with the owner. For
 
 ## Approval and rollback
 
-Record a review with `pqc_score.py --target TARGET --approve ID` when applicable. The recorded decision identifies the finding. Keep the actual approved patch available separately and compare it with the current diff on resume. An unapplied proposal stays open. After a runtime failure, roll back only the approved diff and verify that the previous behavior returned. A failed receipt applies to the scan that produced it. A new scan requires fresh evidence for its own ID.
+Record the reviewed Git patch with `pqc_score.py --target TARGET --approve ID --patch-file FILE`. The record includes the patch SHA-256 and affected paths. Keep the actual patch separately. On resume use `pqc_report.py --target TARGET --resume --patch-file FILE` to compare it and check whether it applies to the current files without changing them. Legacy approvals without patch metadata require review of the exact proposal. An unapplied proposal stays open. After a runtime failure, roll back only the approved diff and verify that the previous behavior returned. A failed receipt applies to the scan that produced it. A new scan requires fresh evidence for its own ID.
 
 With explicit `--auto-safe` opt-in, generate a local POA&M and add a narrowly scoped CI gate after reviewing its trust model and testing it against the approved baseline. A dead-code or P0 hash cleanup qualifies only when tests and usage checks establish that it affects no persistent representation, security protocol, externally consumed value or public API. Requests that change listeners, key material, protocols, authentication, signing, deployment or credentials require approval of the specific proposal.
 

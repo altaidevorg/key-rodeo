@@ -23,7 +23,7 @@ Select one finding for review. Prioritize confirmed exposure and data or trust l
 
 ## 3. Propose one change
 
-Provide the files and lines, exact patch, compatibility impact, verification and rollback. Wait for approval of that patch before editing. On resume, check that a recorded approval still covers the same patch and current scope. A score record alone is insufficient to reconstruct an approved diff. See [change policy](references/change-policy.md) for exceptions, `--auto-safe` and rollout considerations.
+Provide the files and lines, exact patch, compatibility impact, verification and rollback. Wait for approval of that patch before editing. Record approval with the reviewed Git patch via `score --approve ID --patch-file FILE`. On resume, supply the same patch via `report --resume --patch-file FILE`. Confirm it still applies. If the patch changed, request a new approval. If the scope cannot be verified, inspect the current files and obtain approval for the exact proposal. See [change policy](references/change-policy.md) for exceptions, `--auto-safe` and rollout considerations.
 
 ## 4. Apply and verify
 
