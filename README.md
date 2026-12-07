@@ -106,7 +106,7 @@ From a Key Rodeo clone, use `./key-rodeo report --target /path/to/repo --resume`
 
 ## Scope
 
-The built-in engine is a local static scanner. OpenSSL or LibreSSL adds certificate metadata, and optional local adapters extend coverage. The scanner's score measures progress under the chosen rules and observed inputs. Production readiness depends on the effective configuration, tested peers and the policy that applies to the deployment. [Scanner coverage and optional engines](.agents/skills/key-rodeo/references/external-tools.md).
+The built-in engine is a local static scanner. For npm lockfiles v2 and v3, it reports resolved versions of packages covered by the dependency rules and identifies direct and transitive instances. Unresolved lockfile entries appear in scan notes. OpenSSL or LibreSSL adds certificate metadata, and optional local adapters extend coverage. The scanner's score measures progress under the chosen rules and observed inputs. Production readiness depends on the effective configuration, tested peers and the policy that applies to the deployment. [Scanner coverage and optional engines](.agents/skills/key-rodeo/references/external-tools.md).
 
 ## Related tools
 
