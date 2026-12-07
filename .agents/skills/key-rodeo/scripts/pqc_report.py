@@ -128,7 +128,7 @@ def resume_summary(state, target, patch_file=None):
         pending_text += f" and {len(pending) - 4} more"
     candidate = next_candidate(state["records"]) if state["stop_reason"] == "continue" else None
     patch_status = None
-    if patch_file or candidate and candidate["status"] == "approved":
+    if patch_file or (candidate and candidate["status"] == "approved"):
         patch_status = approval_status(target, candidate, patch_file)
     suspect = "—"
     if candidate:
