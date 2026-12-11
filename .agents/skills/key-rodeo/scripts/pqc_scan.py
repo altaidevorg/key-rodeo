@@ -71,7 +71,7 @@ LEGACY_MANIFEST = {
 
 GATE_ACTION = re.compile(
     r"(?m)^[ \t]*(?:-\s+)?uses:[ \t]*['\"]?"
-    r"altaidevorg/key-rodeo/\.github/actions/pqc-gate@[^\s#'\"]+"
+    r"altaidevorg/key-rodeo(?:/\.github/actions/pqc-gate)?@[^\s#'\"]+"
 )
 GATE_COMMAND = re.compile(
     r"(?m)^[ \t]*(?:(?:-\s+)?run:[ \t]*)?['\"]?"

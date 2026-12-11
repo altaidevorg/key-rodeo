@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "key-rodeo"
+dynamic = ["version"]
+description = "Local post-quantum cryptography inventory and verified migration loops"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/altaidevorg/key-rodeo"
+Changelog = "https://github.com/altaidevorg/key-rodeo/blob/main/CHANGELOG.md"
+
+[project.scripts]
+key-rodeo = "key_rodeo_cli:cli"
+
+[tool.setuptools]
+py-modules = ["key_rodeo_cli"]
+
+[tool.setuptools.dynamic]
+version = {attr = "key_rodeo_cli.__version__"}
+
+[tool.setuptools.data-files]
+"share/key-rodeo" = ["key-rodeo"]
+"share/key-rodeo/.agents/skills/key-rodeo/scripts" = [".agents/skills/key-rodeo/scripts/*.py"]
+"share/key-rodeo/.agents/skills/key-rodeo/resources" = [".agents/skills/key-rodeo/resources/*.json"]
+"share/key-rodeo/examples/tls-pilot" = ["examples/tls-pilot/run.py"]
+"share/key-rodeo/tests/fixtures/legacy-demo-app" = [
+  "tests/fixtures/legacy-demo-app/Dockerfile",
+  "tests/fixtures/legacy-demo-app/app.py",
+  "tests/fixtures/legacy-demo-app/nginx.conf",
+  "tests/fixtures/legacy-demo-app/package.json",
+  "tests/fixtures/legacy-demo-app/sshd_config",
+]
+"share/key-rodeo/tests/fixtures/legacy-demo-app/certs" = ["tests/fixtures/legacy-demo-app/certs/README.md"]

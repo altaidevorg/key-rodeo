@@ -1,0 +1,36 @@
+name: Python package
+
+on:
+  pull_request:
+    paths:
+      - 'pyproject.toml'
+      - 'key-rodeo'
+      - 'key_rodeo_cli.py'
+      - '.agents/skills/key-rodeo/**'
+      - 'tests/fixtures/legacy-demo-app/**'
+      - '.github/workflows/package.yml'
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build and exercise the installed wheel
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m venv "$RUNNER_TEMP/installed"
+          "$RUNNER_TEMP/installed/bin/python" -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/installed/bin/key-rodeo" --version
+          "$RUNNER_TEMP/installed/bin/key-rodeo" demo
+          "$RUNNER_TEMP/installed/bin/key-rodeo" tls-pilot --help
