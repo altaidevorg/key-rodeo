@@ -34,3 +34,8 @@ jobs:
           "$RUNNER_TEMP/installed/bin/key-rodeo" --version
           "$RUNNER_TEMP/installed/bin/key-rodeo" demo
           "$RUNNER_TEMP/installed/bin/key-rodeo" tls-pilot --help
+          mv "$RUNNER_TEMP/installed/share/key-rodeo" "$RUNNER_TEMP/missing-runtime"
+          status=0
+          "$RUNNER_TEMP/installed/bin/key-rodeo" scan --help 2> missing-runtime.txt || status=$?
+          test "$status" = 1
+          grep -Fx 'Key Rodeo: Key Rodeo runtime files are missing. Reinstall the package.' missing-runtime.txt

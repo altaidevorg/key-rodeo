@@ -24,25 +24,24 @@ def runtime_root():
     raise RuntimeError("Key Rodeo runtime files are missing. Reinstall the package.")
 
 
-ROOT = runtime_root()
-SCRIPTS = ROOT / ".agents" / "skills" / "key-rodeo" / "scripts"
 COMMANDS = {"scan": "pqc_scan.py", "score": "pqc_score.py",
             "verify": "pqc_verify.py", "report": "pqc_report.py"}
-FIXTURE = ROOT / "tests" / "fixtures" / "legacy-demo-app"
+SCRIPTS_DIR = Path(".agents/skills/key-rodeo/scripts")
+FIXTURE_DIR = Path("tests/fixtures/legacy-demo-app")
 
 
-def demo():
+def demo(root):
     with tempfile.TemporaryDirectory(prefix="key-rodeo-demo-") as directory:
         work = Path(directory)
         target, reports = work / "fixture", work / "reports"
-        shutil.copytree(FIXTURE, target)
+        shutil.copytree(root / FIXTURE_DIR, target)
         arguments = ["--target", str(target), "--output-dir", str(reports)]
 
         print("Key Rodeo | synthetic TLS and SSH migration", flush=True)
         for label in ("Baseline", "After configuration changes"):
-            subprocess.run([sys.executable, "-B", str(SCRIPTS / COMMANDS["scan"]), *arguments,
+            subprocess.run([sys.executable, "-B", str(root / SCRIPTS_DIR / COMMANDS["scan"]), *arguments,
                             "--engines", "builtin"], check=True, stdout=subprocess.DEVNULL)
-            subprocess.run([sys.executable, "-B", str(SCRIPTS / COMMANDS["score"]), *arguments],
+            subprocess.run([sys.executable, "-B", str(root / SCRIPTS_DIR / COMMANDS["score"]), *arguments],
                            check=True, stdout=subprocess.DEVNULL)
             state = json.loads((reports / "state.json").read_text(encoding="utf-8"))
             latest = state["score_history"][-1]
@@ -70,10 +69,10 @@ def demo():
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in COMMANDS:
-        script = SCRIPTS / COMMANDS[sys.argv[1]]
+        script = runtime_root() / SCRIPTS_DIR / COMMANDS[sys.argv[1]]
         os.execv(sys.executable, [sys.executable, "-B", str(script), *sys.argv[2:]])
     if len(sys.argv) > 1 and sys.argv[1] == "tls-pilot":
-        pilot = ROOT / "examples/tls-pilot/run.py"
+        pilot = runtime_root() / "examples/tls-pilot/run.py"
         os.execv(sys.executable, [sys.executable, "-B", str(pilot), *sys.argv[2:]])
     parser = argparse.ArgumentParser(
         prog="key-rodeo", description="Inventory legacy cryptography and verify migration progress.",
@@ -82,7 +81,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"Key Rodeo {__version__}")
     args = parser.parse_args()
     if args.command == "demo":
-        return demo()
+        return demo(runtime_root())
     parser.print_help()
     return 0
 
@@ -92,6 +91,9 @@ def cli():
         return main()
     except subprocess.CalledProcessError as error:
         return error.returncode
+    except RuntimeError as error:
+        print(f"Key Rodeo: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
