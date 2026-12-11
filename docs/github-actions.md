@@ -12,7 +12,7 @@ steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       persist-credentials: false
-  - uses: altaidevorg/key-rodeo/.github/actions/pqc-gate@KEY_RODEO_COMMIT_SHA
+  - uses: altaidevorg/key-rodeo@KEY_RODEO_COMMIT_SHA
     id: pqc
     with:
       target: .
@@ -20,6 +20,9 @@ steps:
 ```
 
 Omit `upload-artifacts` to keep SARIF, CBOM, POA&M and comparison files on the runner. Review where you want to distribute these reports because they identify source locations and cryptographic assets. Set `artifact-name` to a distinct value for each scan in a matrix job.
+
+Existing workflows can keep using `altaidevorg/key-rodeo/.github/actions/pqc-gate`
+with the same inputs and outputs.
 
 ## Compare with a baseline from a trusted ref
 

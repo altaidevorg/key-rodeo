@@ -28,6 +28,13 @@ cd key-rodeo
 
 The demo changes Nginx and SSH settings in a disposable fixture. The scanner still reports application and dependency findings and lists the runtime checks that remain.
 
+To install the CLI in an isolated environment with pipx:
+
+```sh
+pipx install git+https://github.com/altaidevorg/key-rodeo.git
+key-rodeo demo
+```
+
 ## Run the TLS pilot
 
 With OpenSSL 3.5+ and a compatible Nginx build on `PATH`, run:

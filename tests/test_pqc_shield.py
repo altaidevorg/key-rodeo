@@ -146,6 +146,7 @@ class PQCShieldTests(unittest.TestCase):
     def test_workflow_signal_recognizes_action_and_gate_invocations(self):
         cases = (
             ('- uses: altaidevorg/key-rodeo/.github/actions/pqc-gate@v0.2.1', True),
+            ('- uses: altaidevorg/key-rodeo@v0.3.1', True),
             ('- run: ./key-rodeo score --target . --gate', True),
             ('- run: |\n    python3 scripts/pqc_score.py --gate', True),
             ('# - uses: altaidevorg/key-rodeo/.github/actions/pqc-gate@v0.2.1', False),

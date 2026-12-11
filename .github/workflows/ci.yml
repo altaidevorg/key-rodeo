@@ -48,7 +48,7 @@ jobs:
           printf 'import hashlib\n\nlegacy = hashlib.md5(data)\n' > "$RUNNER_TEMP/pqc-head/new-crypto.py"
       - name: Check reviewed baseline
         id: baseline
-        uses: ./.github/actions/pqc-gate
+        uses: ./
         with:
           target: ${{ runner.temp }}/pqc-base
           baseline: ${{ runner.temp }}/pqc-baseline/state.json

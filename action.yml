@@ -1,0 +1,68 @@
+name: Key Rodeo PQC Gate
+description: Compare the built-in PQC inventory with a reviewed baseline and gate new serious findings.
+branding:
+  icon: shield
+  color: blue
+inputs:
+  target:
+    description: Local repository directory to scan.
+    default: .
+  profile:
+    description: Key Rodeo scan profile.
+    default: nist-8547
+  baseline:
+    description: Optional reviewed state.json from a trusted scan of the same scope and profile.
+    default: ""
+  upload-artifacts:
+    description: Upload SARIF, CBOM, POA&M and the comparison to the workflow run when true.
+    default: "false"
+  artifact-name:
+    description: Give parallel invocations distinct artifact names.
+    default: key-rodeo
+outputs:
+  reports-dir:
+    description: Report directory for follow-up verification in this job.
+    value: ${{ steps.inventory.outputs.reports-dir }}
+  sarif-file:
+    description: Path to the SARIF file for this inventory.
+    value: ${{ steps.inventory.outputs.sarif-file }}
+  cbom-file:
+    description: Path to the CycloneDX CBOM.
+    value: ${{ steps.inventory.outputs.cbom-file }}
+  poam-file:
+    description: Path to the plan of action and milestones.
+    value: ${{ steps.inventory.outputs.poam-file }}
+  comparison-file:
+    description: Path to the Markdown comparison.
+    value: ${{ steps.inventory.outputs.comparison-file }}
+  gate-exit-code:
+    description: Score gate exit code.
+    value: ${{ steps.inventory.outputs.gate-exit-code }}
+runs:
+  using: composite
+  steps:
+    - id: inventory
+      shell: bash
+      env:
+        KEY_RODEO_ROOT: ${{ github.action_path }}
+        KEY_RODEO_TARGET: ${{ inputs.target }}
+        KEY_RODEO_PROFILE: ${{ inputs.profile }}
+        KEY_RODEO_BASELINE: ${{ inputs.baseline }}
+      run: bash "$KEY_RODEO_ROOT/.github/actions/pqc-gate/gate.sh"
+    - name: Upload Key Rodeo reports
+      if: inputs.upload-artifacts == 'true'
+      uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ steps.inventory.outputs.sarif-file }}
+          ${{ steps.inventory.outputs.cbom-file }}
+          ${{ steps.inventory.outputs.poam-file }}
+          ${{ steps.inventory.outputs.comparison-file }}
+        if-no-files-found: error
+    - name: Apply PQC gate result
+      if: always() && steps.inventory.outcome == 'success'
+      shell: bash
+      env:
+        KEY_RODEO_GATE_EXIT: ${{ steps.inventory.outputs.gate-exit-code }}
+      run: exit "$KEY_RODEO_GATE_EXIT"

@@ -3,3 +3,5 @@ __pycache__/
 .pqc-shield/
 .pqc-report*/
 .DS_Store
+build/
+*.egg-info/
