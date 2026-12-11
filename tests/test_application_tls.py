@@ -1,7 +1,6 @@
 """Exercise source TLS detection and the score loop on temporary fixtures."""
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile

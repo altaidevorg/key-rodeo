@@ -7,7 +7,7 @@ PYTHON_LEGACY = {"PROTOCOL_SSLv2", "PROTOCOL_SSLv3", "PROTOCOL_SSLv23", "PROTOCO
                  "PROTOCOL_TLSv1_1", "TLSVersion.SSLv3", "TLSVersion.TLSv1", "TLSVersion.TLSv1_1"}
 LEGACY = re.compile(r"(?:SSLv[23]|TLSv?1(?:\.[01])?)", re.I)
 JAVA_LITERAL = re.compile(r'(?:[A-Za-z][\w.-]*)(?:\s*,\s*[A-Za-z][\w.-]*)*')
-SOURCE_TOKEN = re.compile(
+GO_JAVA_TOKEN = re.compile(
     r'//[^\n]*|/\*[\s\S]*?(?:\*/|$)|"""[\s\S]*?(?:"""|$)|'
     r'`[^`]*`|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
 GO_VERSION = re.compile(r"\b(?:MinVersion|MaxVersion)\s*[:=]\s*tls\s*\.\s*VersionTLS1[01]\b")
@@ -74,7 +74,7 @@ def code_settings(content, suffix, tree=None):
             return token
         return re.sub(r"[^\r\n]", " ", token)
 
-    code = SOURCE_TOKEN.sub(mask, content)
+    code = GO_JAVA_TOKEN.sub(mask, content)
     if suffix == ".go":
         for match in GO_VERSION.finditer(code):
             yield 1 + code.count("\n", 0, match.start()), None
