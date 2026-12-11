@@ -18,6 +18,7 @@ from pqc_artifacts import (ARTIFACT_SUFFIXES, OPAQUE_SUFFIXES, PRIVATE_HEADER, A
 from pqc_common import (EXCLUDED, PROFILES, deduplicate, finding, line_identity, now, read_json,
                         report_lock, report_paths, trusted_executable, write_json)
 from pqc_npm import inventory as npm_inventory
+from pqc_tls_code import code_settings, configmap_legacy_tls
 
 MAX_FILE = 2 * 1024 * 1024
 CODE = {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".kt",
@@ -292,6 +293,7 @@ class LocalScan:
         ordinary = content.splitlines()
         lines = list(code_lines(ordinary, suffix)) if layer == "code" else ordinary
         self.source_lines = lines
+        tree = None
         if suffix == ".py":
             try:
                 tree = ast.parse(content)
@@ -305,6 +307,14 @@ class LocalScan:
                     scope = (*self.source_scopes.get(node.lineno, ()), node.name)
                     for number in range(node.lineno, node.end_lineno + 1):
                         self.source_scopes[number] = scope
+        for number, groups in code_settings(content, suffix, tree):
+            if groups is None:
+                self.add("legacy-tls", rel, number)["layer"] = "code"
+            else:
+                self.inspect_kex(rel, number, groups, True, ssh=False, source_layer="code")
+        if suffix in {".yaml", ".yml"}:
+            for number in configmap_legacy_tls(lines):
+                self.add("legacy-tls", rel, number)
         layers = {layer, "config"} if layer == "dependency" else {layer}
         for number, original in enumerate(lines, 1):
             if original.lstrip().startswith(("#", "//", "* ", "-- ", "<!--")):
@@ -382,7 +392,7 @@ class LocalScan:
             groups = [] if value.startswith("-") else [token.strip() for token in value.lstrip("+^").split(",")]
             self.inspect_kex(rel, position, groups, not value.startswith(("+", "^", "-")), ssh=True)
 
-    def inspect_kex(self, rel, position, groups, explicit, ssh):
+    def inspect_kex(self, rel, position, groups, explicit, ssh, source_layer="config"):
         selected = [token for token in groups if (PQC_SSH if ssh else PQC_TLS).fullmatch(token)]
         unknown_ssh = ssh and any(not (PQC_SSH.fullmatch(token) or CLASSICAL_SSH.fullmatch(token)
                                       or WEAK_SSH.fullmatch(token)) for token in groups)
@@ -396,14 +406,14 @@ class LocalScan:
         if self.profile == "cnsa2":
             approved = not ssh and bool(groups) and all(token.casefold() == "mlkem1024" for token in groups)
             if not approved and groups and not unknown_ssh:
-                self.add("cnsa-kex-selection", rel, position)
+                self.add("cnsa-kex-selection", rel, position)["layer"] = source_layer
         for algorithm in selected:
             self.assets.append({"file": rel, "line": position, "asset_type": "algorithm",
                                 "algorithm": algorithm, "engine": "builtin-python"})
         if explicit and approved and not unknown_ssh and not weak_ssh:
             self.signals.add("pqc-kex-configured")
         elif not unknown_ssh and not (self.profile == "cnsa2" and groups and not approved) and not weak_ssh:
-            self.add("ssh-missing-pqc-kex" if ssh else "tls-missing-1.3-hybrid", rel, position)
+            self.add("ssh-missing-pqc-kex" if ssh else "tls-missing-1.3-hybrid", rel, position)["layer"] = source_layer
         self.verification_targets.append({"kind": "ssh" if ssh else "tls", "file": rel,
                                           "line": position, "groups": selected})
 
