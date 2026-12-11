@@ -17,6 +17,7 @@ from pqc_adapters import collect
 from pqc_artifacts import (ARTIFACT_SUFFIXES, OPAQUE_SUFFIXES, PRIVATE_HEADER, ArtifactReader)
 from pqc_common import (EXCLUDED, PROFILES, deduplicate, finding, line_identity, now, read_json,
                         report_lock, report_paths, trusted_executable, write_json)
+from pqc_lockfiles import COMPANIONS, LOCKFILES, inventory as lock_inventory
 from pqc_npm import inventory as npm_inventory
 from pqc_tls_code import code_settings, configmap_legacy_tls
 
@@ -218,7 +219,7 @@ def tls_settings(lines, filename):
 
 def layer_for(path, rel):
     name, suffix = path.name.lower(), path.suffix.lower()
-    if name in MANIFESTS or name.startswith(("requirements-", "dockerfile.")):
+    if name in MANIFESTS or name in LOCKFILES or name.startswith(("requirements-", "dockerfile.")):
         return "dependency"
     if suffix in ARTIFACT_SUFFIXES:
         return "artifact"
@@ -285,11 +286,41 @@ class LocalScan:
                 manifest = (Path(rel).parent / project / "package.json").as_posix()
                 self.npm_resolved.add((manifest, declared))
 
+    def inspect_lockfile(self, filename, content, rel):
+        companions = {}
+        for name in COMPANIONS.get(filename, ()):
+            raw, _ = read_candidate(self.target / Path(rel).parent / name)
+            if raw is not None and b"\x00" not in raw:
+                companions[name] = raw.decode("utf-8", "replace")
+        instances, gaps = lock_inventory(filename, content, companions)
+        if gaps:
+            self.notes.append(f"{rel}: {gaps} lockfile or package entries could not be resolved.")
+        rule = next((pattern for identity, pattern, _, _ in self.patterns["dependency"]
+                     if identity == "legacy-crypto-dependency"), None)
+        if rule is None:
+            return
+        for item in instances:
+            if filename in {"poetry.lock", "uv.lock"}:
+                matched = rule.search(f"{item.name}=={item.version}")
+            elif filename in {"go.sum", "cargo.lock"}:
+                manifest, value = ("go.mod", f"{item.name} {item.version}") if filename == "go.sum" else (
+                    "cargo.toml", f'{item.name} = "{item.version}"')
+                matched = re.search(LEGACY_MANIFEST[manifest], value, re.I)
+            else:
+                matched = rule.search(f"{json.dumps(item.name)}: {json.dumps(item.version)}")
+            if matched:
+                hit = self.add("legacy-crypto-dependency", rel, item.line,
+                               anchor=(item.path, item.name, item.version))
+                hit["dependency"] = {"name": item.name, "version": item.version, "path": item.path,
+                                     "relationship": item.relationship}
+
     def inspect_text(self, content, rel, layer):
         filename = Path(rel).name.lower()
         suffix = Path(rel).suffix.lower()
         if filename == "package-lock.json":
             self.inspect_npm_lock(content, rel)
+        elif filename in LOCKFILES:
+            self.inspect_lockfile(filename, content, rel)
         ordinary = content.splitlines()
         lines = list(code_lines(ordinary, suffix)) if layer == "code" else ordinary
         self.source_lines = lines
@@ -327,7 +358,7 @@ class LocalScan:
                     match = pattern.search(line)
                     if not match:
                         continue
-                    if rule == "legacy-crypto-dependency" and filename == "package-lock.json":
+                    if rule == "legacy-crypto-dependency" and (filename == "package-lock.json" or filename in LOCKFILES):
                         continue
                     hit = self.add(rule, rel, number)
                     if rule == "legacy-crypto-dependency" and filename == "package.json":
@@ -478,7 +509,8 @@ class LocalScan:
             elif layer == "artifact":
                 self.coverage[layer] += 1
 
-            if self.snapshot and not marker and (layer in {"code", "config", "dependency"} and
+            if self.snapshot and not marker and path.name.lower() not in LOCKFILES and (
+                    layer in {"code", "config", "dependency"} and
                     b"\x00" not in data and not path.name.startswith(".") or layer == "artifact" and
                     b"-----BEGIN CERTIFICATE-----" in data and suffix in {".pem", ".crt", ".cer"}):
                 if not safe_adapter_input(Path(rel), data):
